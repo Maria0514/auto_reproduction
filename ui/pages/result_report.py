@@ -79,6 +79,18 @@ _KEY_INPUT_SUBMITTED = "_input_submitted"
 #     复现成功            → full_success_science；
 #     部分复现            → full_success_engineering；
 #     仅代码跑通 / 失败   → 由 degraded 卡承载（判了哪一档以报告正文为准）。
+#: 结果页空态文案（`T-S8-3-9` 换发）：旧文把"没有可对比指标"归因于**两个已被删除的
+#: 字段为空**，那句话既假、又掩盖了真因（结果块没汇报）⇒ 换成只陈述事实的一句。
+_NO_RESULT_BLOCKS_NOTE: str = "本次执行未汇报可展示的结果块。"
+
+#: 结果页的核验边界说明（与 `core/nodes/reporting._RESULT_BLOCKS_VERIFY_LEAD`
+#: 逐字同口径；两处描述同一件事是知情的重复 —— `ui` 可以读 `core`，但这里刻意不
+#: 复用它，因为页面侧要能独立断言"这句没被软化"）。
+_RESULT_BLOCKS_VERIFY_LEAD: str = (
+    "下表由执行环节汇报，系统核验的是它标注的来源文件与逐条结论的物证，"
+    "**未逐格核对表内每一个数字**。"
+)
+
 _FORM_CARD_SPEC: Dict[str, Tuple[str, str, str, str, str]] = {
     "full_success_science": (
         "✅ 复现成功",
@@ -171,45 +183,32 @@ def _load_report_markdown(report_path: Optional[str]) -> Tuple[Optional[str], Op
     return text, None
 
 
-def _metric_comparison_rows(state: Dict) -> List[Dict[str, Any]]:
-    """构造指标对比表行（论文 baseline vs 本次复现，仅并列不判定）。
+def _result_blocks(conclusion: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """取结论里的结果块列表（`T-S8-3-9`）：**只筛掉非 dict，不排序、不改写**。"""
+    blocks = (conclusion or {}).get("result_blocks")
+    if not isinstance(blocks, list):
+        return []
+    return [block for block in blocks if isinstance(block, dict)]
 
-    与 reporting._render_metrics_comparison 同口径：指标名全集取两方并集（事实层指标名
-    保留英文不翻译），任一方缺该指标用 None 占位（render 层渲染为「—」）。**绝不**计算
-    达标/不达标——B 档展示口径（Q-S3-01）。
 
-    sp5 T-S5-3-5（AC-S5-09 口径差同步）：删"计划 expected"列——S5-05 计划预期已
-    定性化（expected_results 改 List[Dict] 描述形态，不再有数值预期；旧 dict 形态
-    也不渲染），报告正文 ``_comparison_table`` 已同步删列，UI 表与其保持一致。
+def _block_rows(block: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """把一块的 ``columns`` / ``rows`` 转成 ``st.table`` 能吃的行字典。
 
-    防御式 .get：state 为 None / 各子结构非 dict 均不抛，返回空列表。
+    🔴 **列名一律取自块数据**（`CP-3.9-3/4`：本函数体内不排序、不写死任何表头）。
+    ``columns`` 为空（收编侧降级的纯文本块）⇒ 返回空列表，由渲染层按原文逐行展示。
     """
-    state = state or {}
-    exec_result = state.get("execution_result") or {}
-    repro_metrics = exec_result.get("metrics") if isinstance(exec_result, dict) else {}
-    repro_metrics = repro_metrics or {}
-
-    analysis = state.get("paper_analysis") or {}
-    baseline = analysis.get("baseline_results") if isinstance(analysis, dict) else {}
-    baseline = baseline or {}
-
-    metric_names: List[str] = []
-    for src in (repro_metrics, baseline):
-        if isinstance(src, dict):
-            for k in src.keys():
-                if str(k) not in metric_names:
-                    metric_names.append(str(k))
-
-    rows: List[Dict[str, Any]] = []
-    for name in metric_names:
-        rows.append(
-            {
-                "指标 (Metric)": name,
-                "论文 baseline": baseline.get(name) if isinstance(baseline, dict) else None,
-                "本次复现值": repro_metrics.get(name) if isinstance(repro_metrics, dict) else None,
-            }
-        )
-    return rows
+    columns = block.get("columns") or []
+    rows = block.get("rows") or []
+    if not isinstance(columns, list) or not columns:
+        return []
+    table: List[Dict[str, Any]] = []
+    for row in rows if isinstance(rows, list) else []:
+        cells = row if isinstance(row, list) else [row]
+        table.append({
+            str(column): (cells[idx] if idx < len(cells) else "")
+            for idx, column in enumerate(columns)
+        })
+    return table
 
 
 def _fix_loop_rows(state: Dict) -> List[Dict[str, Any]]:
@@ -324,21 +323,40 @@ def _render_conclusion_card(form: str, state: Dict) -> None:
 
 
 def _render_metrics_section(state: Dict) -> None:
-    """渲染指标对比表（B 档仅并列展示，不硬判定）。"""
-    st.markdown("### 📊 指标对比")
-    rows = _metric_comparison_rows(state)
-    if not rows:
-        st.caption("无可对比指标：论文 baseline / 复现 metrics 均为空。")
-        return
-    st.caption(
-        "下表并列论文报告值（baseline）与本次复现值，仅供对比参考，"
-        "不做任何硬性达标结论。"
+    """渲染执行环节汇报的**结果块**（`T-S8-3-9`，替代旧的"指标对比表"）。
+
+    逐块：标题 → 可选说明 → ``st.table`` → 可选 caveats，**按数组顺序、不排序**。
+    🔴 **不兜底回退到旧的两个指标键**（它们本 Sprint 已删，`AC-S8-20②`）；
+    本函数里也**不许换个名字把旧格子重建回来**。⚠ 与 `CP-3.6b-2` 同样的口径问题：
+    这里刻意**不把两个已删键名写进文档串**，否则按字符串 grep 写的静态断言会把
+    自己的说明打成红（`P-S8-43` 族）。
+    """
+    st.markdown("### 📊 复现结果")
+    conclusion = _assemble_conclusion(
+        state, state.get("execution_result"), state.get("honesty_audit")
     )
-    # 缺值用「—」占位（与 reporting 报告正文一致），数值原样字符串化。
-    display_rows = [
-        {k: ("—" if v is None else v) for k, v in row.items()} for row in rows
-    ]
-    st.table(display_rows)
+    blocks = _result_blocks(conclusion)
+    if not blocks:
+        st.caption(_NO_RESULT_BLOCKS_NOTE)
+        return
+    st.caption(_RESULT_BLOCKS_VERIFY_LEAD)
+    for block in blocks:
+        title = str(block.get("title") or "").strip()
+        if title:
+            st.markdown(f"#### {title}")
+        note = block.get("note")
+        if isinstance(note, str) and note.strip():
+            st.caption(note)
+        table = _block_rows(block)
+        if table:
+            st.table(table)
+        else:
+            for row in block.get("rows") or []:
+                cells = row if isinstance(row, list) else [row]
+                for cell in cells:
+                    st.markdown(f"> {cell}")
+        for caveat in block.get("caveats") or []:
+            st.caption(caveat)
 
 
 def _render_artifacts_section(state: Dict) -> None:
