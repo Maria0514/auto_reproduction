@@ -2846,13 +2846,58 @@ graph TD
 4. 🔴 **本批要求全量回归零失败**。
 
 **自测检查点**：
-- [ ] **CP-3.10-1** ★术语守门三个数与目标值**逐一相等**；增量来源逐条可追溯；`==` 未被放宽
-- [ ] **CP-3.10-2** 待补常量清单**逐条已进 `_GUARDED_CONSTANTS`**（含 P-S8-8 那条遗留）
-- [ ] **CP-3.10-3** `_determine_conclusion` 改名的 48 处引用（7 文件）逐处同步；全仓旧名零残留
-- [ ] **CP-3.10-4** ★**全量非 e2e 回归零失败**（含时间点）
-- [ ] **CP-3.10-5** 禁弱化自查通过
-- [ ] **CP-3.10-6** **文件边界自查**：生产侧只有 `reporting.py` / `execution.py` / `term_map.py` / `result_report.py` 四个文件；其余逐一零改动
-- [ ] **CP-3.10-7** `mypy` 清缓存后零错误
+- [x] **CP-3.10-1** ★术语守门三个数与目标值**逐一相等**；增量来源逐条可追溯；`==` 未被放宽
+- [x] **CP-3.10-2** 待补常量清单**逐条已进 `_GUARDED_CONSTANTS`**（含 P-S8-8 那条遗留）
+- [x] **CP-3.10-3** `_determine_conclusion` 改名的 48 处引用（7 文件）逐处同步；全仓旧名零残留
+- [x] **CP-3.10-4** ★**全量非 e2e 回归零失败**（含时间点）
+- [x] **CP-3.10-5** 禁弱化自查通过
+- [x] **CP-3.10-6** **文件边界自查**：生产侧只有 `reporting.py` / `execution.py` / `term_map.py` / `result_report.py` 四个文件；其余逐一零改动
+- [x] **CP-3.10-7** `mypy` 清缓存后零错误
+
+> ### ✅ 交付记录（2026-11-06，**批次 3 收口**）
+>
+> **① 术语守门账目对平（`CP-3.10-1/CP-3.8-7`）**
+>
+> | 项 | 现值 | 目标值（`T-S8-3-1` 定档 → 实施期实算） |
+> |---|---|---|
+> | `EXPECTED_TERM_LABELS_N` | **45** | 45 ✅（`conclusion_level` 3 → 4） |
+> | `EXPECTED_CONSTANTS_N` | **62** | 51 → **62**（实算 44 条新增，逐条见下） |
+> | `EXPECTED_N` | **107** | 96 → **107** |
+>
+> **44 条新增具名常量的构成**（逐条可查，`tests/test_s708_user_text_guard.py` 的 `_GUARDED_CONSTANTS`）：execution **19**（批次 2 遗留 2 + 早停 1 + `_EV_REASON_*` 13 + `_VERDICT_*` 3）、reporting **23**（声明块导语 1 / 审计节 2 / 成功标准节 2 / 回验节 4 / 结果节 5 / 四档横幅 5 / 形态结构 3 / 旧快照 1）、ui **2**（空态文案 + 核验边界）。**三处仍是 `==`，一处都没放宽**（`inspect.getsource` 可复核）。
+>
+> **② 既有断言同步（本批最大的一块，14 个测试文件）**
+>
+> | 文件 | 改了什么 |
+> |---|---|
+> | `test_sprint5_t33_conclusion.py` | **整份换发**（33 例）：两级结论 → `_assemble_conclusion` 只取不判 + 四条标注 + 旧快照兼容 + 纯度/确定性/签名/返回契约 |
+> | `test_sprint5_t34_report_render.py` | 四档横幅 / 新三态回验 / 结果块渲染 / 旧快照说明（18 例） |
+> | `test_sprint5_t35_term_map.py` | 四档恒等映射 + 形态文案零判定词 + 三张卡片新文案（29 例） |
+> | `test_sprint5_t52_regression_targets.py` | 审计改独立节 / 旧快照不臆造档位 / 回验节无 dict repr（5 例） |
+> | `test_sprint5_t52_ac_matrix.py` | AC-S5-07/08/09/20 的映射换发到新落点（46 例全绿） |
+> | `test_sprint7_s708_downstream.py` / `_reporting_scale.py` | "缩规模强制降档"改判为"报告侧零判定 + 标注仍点燃"（9 + 34 例） |
+> | `test_sprint7_s708_payload_probe.py` | 覆盖矩阵里的用例名跟着换发 |
+> | `test_sprint7_s711_completion.py` | 口径句改断"判据来源"、`level` 空串、内部代号禁词收窄（49 例） |
+> | `test_sprint3_c2.py` / `test_sprint3_e3*.py` | 三列对比表 → 结果块语义；卡片文案跟进（37 + 23 + 39 例） |
+> | `test_sprint7_s7_03_max_rounds_clamp.py` / `test_sprint7_targeted.py` | 探针 `spy_ctx` 跟着加第 4 个形参（13 例） |
+> | `test_s708_user_text_guard.py` | 守门账目（45 / 62 / 107） |
+>
+> **🔴 零"无接管删除"**：每一条被删的老用例都属"**被测物已消失**"，且**在同文件里换发成守同一件事的新断言**（例：`test_cp_3_3_3_trend_*` 的"三态判定"→ `test_cp_3_3_3_new_snapshot_checks_passed_through_untouched` + `..._legacy_snapshot_all_unverified_with_note`；`test_cp_3_4_4_no_expected_column_and_groups_expanded` → `test_cp_3_4_4_result_blocks_rendered_in_order`）。**禁弱化自查**：`git diff 253c431 -- tests/` 的**新增行里 `skip` / `xfail` / `>=` / `issubset` 各 0 次**（实测）。
+>
+> **③ 收口门（全新口径）**
+>
+> `.venv\Scripts\python.exe -m pytest -m "not e2e and not browser and not platform_limit"` ⇒
+> **`2664 passed / 31 skipped / 80 deselected / 7 xfailed / 0 failed / 0 error`（2:57，EXIT=0）**
+> - 开工基线 `2662 passed`；本批**净增 2 条**（`test_cp_3_4_1_degraded_two_levels_render_their_own_banner` 参数化 ×2 抵消了若干合并）。
+> - **计划内红 = 0，归不到的红 = 0** ⇒ 收口门达成。
+>
+> **④ 文件边界自查（`CP-3.10-6`）**：生产侧**只有四个文件**——`core/nodes/reporting.py` / `core/nodes/execution.py`（仅审计注入一处）/ `ui/term_map.py` / `ui/pages/result_report.py`；`state.py` / `coding.py` / `planning.py` / `plan_checks.py` / `plan_review.py` / `graph.py` / `config.py` / `app.py` **逐一零改动**（`git diff --stat 253c431` 自证）。
+>
+> **⑤ mypy（`CP-3.10-7`）**：`rm -rf .mypy_cache` 后 `mypy` ⇒ **`Success: no issues found in 28 source files`**（连跑两次一致）。
+> 🔴 **`P-S8-69` 的成因要订正**：那条"既有红"**不是版本漂移** —— 是**陈旧的 `.mypy_cache`** 让 mypy 报了一条与代码无关的 `core/graph.py:189 call-overload`；**清缓存后零错误**。⇒ `P-S8-69` 已就地改判（见 §15.0e），并留下一条可复用判据：**mypy 报错先清缓存再说**，否则会把缓存假错当债务记下来（本次就记了三天）。
+>
+> **⑥ 交付后用户能看到的变化（一句话版）**：报告不再有"系统给的固定三列表"，换成执行环节自己组织的若干结果块（每块带标题、来源、注意事项）；报告开头印出**用户批准过的成功标准原文**；审计发现单独成节且语气中性（命中不等于造假、不影响档位）；档位只由四个中文档名说；界面结果页不再显示"无可对比指标"这句假空话。
+
 
 > **批次 3 收口门**：CP-3.1-\* ~ CP-3.10-\* 全绿 + 全量回归「**零计划内红 + 平台红白名单**」（⟦2026-11-06 就地换发：原文写「全量非 e2e 回归**零失败**」，那句话在本机不可达——`P-S8-67` 已在批次 2 把门换成现在这个口径，批次 3 这道门当时没跟改（本行原有一条"如实登记一处尚未处置的同源问题"的注，本次一并结清）。⇒ 命令必须写全 `-m "not e2e and not browser and not platform_limit"`）；🔴 **停手等 Maria 确认再开批次 4。**
 
@@ -3314,7 +3359,7 @@ graph TD
 
 | **`P-S8-68`**（**非实质·守门计数的"现值"栏独立老化**，第四次发作；同族：`P-S8-54`「半维护的抄写口」/ `P-S8-30`「现值不是靶是账」 | §3.4 C 表 `:529` 与 `T-S8-3-1` 正文 `:2202` 均写「现值 `EXPECTED_TERM_LABELS_N = 43`」；同表 `:534` 自订纪律「凡有批次改动守门计数，本表现值列必须同批跟改」 | ❌ **现查是 44**（2026-11-06，AST 数 `TERM_LABELS` keys 实测 44；`tests/test_s708_user_text_guard.py:149` 也是 44）：`T-S8-2-3` 新增 `error_category:no_verifiable_output` 文案（`ui/term_map.py:74`）时，`P-S8-49` 只把「**目标值**」栏的增量来源由 `14 → 15` 改了，**「现值」栏 43 → 44 没跟改** ⇒ 照 `:529` 定档会得到 **44** 当目标（而真目标 45 = 44−3+4），差一格 | 中（**会让下一个人把"现值"当靶**，正是 `P-S8-30` 当初治的病；且 `CP-3.8-7` / `CP-3.10-1` 两道门会对不平） | ✅ **已就地订正**：§3.4 C 表现值栏 43 → **44**、`EXPECTED_N` 现值 61 → **62**、目标值栏按 `T-S8-3-1` 精确定档填 **45 / 50 / 95**；`T-S8-3-1` 正文 `:2202` 同批订正。💡 **教训**：`P-S8-49` 当时明明**动了这一行**（改目标值栏），却漏了同一行的另一格 ⇒ **"这一行我改过"不等于"这一行的每个数都对"**，与 `P-S8-59`「同一行里两个数对不上」是同一个病 |
 
-| **`P-S8-69`** 🔴 **实质·质量门的基线本身是红的**（同族：`P-S8-67`「门在物理上过不去」；`T-S8-3-2` 第一次跑 mypy 撞出） | `CP-2.8-16` / `CP-3.10-7` 均写「`mypy` 清缓存后**零错误**」，批次 2 交付记录也写着"27 个源文件零错误" | ❌ **现在全仓 1 个错误**：`core/graph.py:189 call-overload`（`StateGraph.add_node` 的 `_Node` 重载，根因是 LangGraph 1.2.16 的第三方类型信息）。**不是本批引入**：把 `reporting.py` 换回 `HEAD` 版再跑，**同一行、同一错误码、同样 1 个**（已实测留证）。更麻烦的是 `mypy.ini:97` 那条债务行记的是 `arg-type ×2 L189/191`，而**现在报的是 `call-overload`** ⇒ 那条压制覆盖不到它（mypy 2.4.0 换代后错误码变了） | 中（**"零错误"这条门在基线就过不去**，而它是一条要被反复引用的收口判据；且债务清单与实际报码不符 = 文档与代码不一致，正是本 Sprint 反复在治的那族病） | ✅ **本批不修、如实登记**：`CP-3.10-7` 的口径改写为「**本批新增 mypy 错误 = 0**」+ 明列这条既有红。债务清单的行号/错误码订正属 **`CP-4.3-7`**（批次 4）的射程，**不在批次 3 夹带**（§7 文件边界：批次 3 只碰 reporting / execution / term_map / result_report / tests） |
+| **`P-S8-69`** 🔴 **实质·质量门的基线本身是红的**（同族：`P-S8-67`「门在物理上过不去」；`T-S8-3-2` 第一次跑 mypy 撞出） | `CP-2.8-16` / `CP-3.10-7` 均写「`mypy` 清缓存后**零错误**」，批次 2 交付记录也写着"27 个源文件零错误" | ❌ **现在全仓 1 个错误**：`core/graph.py:189 call-overload`（`StateGraph.add_node` 的 `_Node` 重载，根因是 LangGraph 1.2.16 的第三方类型信息）。**不是本批引入**：把 `reporting.py` 换回 `HEAD` 版再跑，**同一行、同一错误码、同样 1 个**（已实测留证）。更麻烦的是 `mypy.ini:97` 那条债务行记的是 `arg-type ×2 L189/191`，而**现在报的是 `call-overload`** ⇒ 那条压制覆盖不到它（mypy 2.4.0 换代后错误码变了） | 中（**"零错误"这条门在基线就过不去**，而它是一条要被反复引用的收口判据） | ✅ **收口时查明真因并就地结清**：`rm -rf .mypy_cache` 后重跑 ⇒ **零错误**（连跑两次一致）⇒ **这是陈旧缓存的假错，不是版本漂移**。`CP-3.10-7` 按原口径（清缓存后零错误）**直接通过**；batch 4 的债务清单订正仍可做（`mypy.ini:97` 记 `arg-type` 的写法与清缓存前的报码确实不符），但**不再是质量门的拦路虎**。💡 判据：**mypy 报错先清缓存**。债务清单的行号/错误码订正属 **`CP-4.3-7`**（批次 4）的射程，**不在批次 3 夹带**（§7 文件边界：批次 3 只碰 reporting / execution / term_map / result_report / tests） |
 | **`P-S8-70`**（**非实质·计划内部口径冲突**，同族：`P-S8-43` / `P-S8-65`；`T-S8-3-6` 落地时撞出） | `CP-3.3-7` 要求 `_assemble_conclusion` 返回 **`{level, annotations, goal_checks}` 三键**、且"与改前逐键相同" | ❌ 而 `T-S8-3-6` / `T-S8-3-6b` 要求 `_render_goal_checks` / `_render_result_blocks` **按 `evidence_ids` 回查台账**、**入参只有 `conclusion` 单参不变** ⇒ **单参里必须带得上台账与结果块**，否则两条不可能同时成立。实际落地为 **3 个契约键 + 3 个只读渲染载荷键**（`evidence_ledger` / `result_blocks` / `budget_truncated`） | 低（不改任何判定行为，只是返回 dict 多了三个只读键），但**按字面写用例的人会得到一条必红的断言**（"`set(keys) == {…三个…}`"） | ✅ **口径就地订正**：`CP-3.3-7` 的"三键"读作「**渲染所需的三个契约键不变**」，不是"dict 里只能有三个键"；三条载荷键**只读、不参与判定**（`_decide_conclusion` 连块形参都不收）。已在 `T-S8-3-6` / `3-6b` 的交付记录里留痕 |
 
 ### 15.0b 🔴 批次 1a 执行期新增勘误（开发代理上磁盘实测发现，2026-08-06/07，HEAD=`0e250fb`）

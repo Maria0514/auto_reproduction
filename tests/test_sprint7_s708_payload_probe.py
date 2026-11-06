@@ -433,11 +433,11 @@ _AC_COVERAGE_MATRIX: Dict[str, List[tuple]] = {
     ],
     "AC-S7-38": [  # ⚠ 命门（已验红）
         ("test_sprint7_s708_downstream.py",
-         "test_cp_5_12_4_ac_s7_38_scale_reduced_forbids_science_conclusion"),
+         "test_cp_5_12_4_ac_s7_38_scale_reduced_never_judged_in_reporting"),
         ("test_sprint7_s708_downstream.py",
          "test_cp_5_12_4_ac_s7_38_report_carries_visible_chinese_declaration"),
         ("test_sprint7_s708_reporting_scale.py",
-         "test_cp_5_9_1_scale_reduced_forbids_science_level"),
+         "test_cp_5_9_1_scale_reduced_never_changes_level_in_reporting"),
         ("test_sprint7_s708_downstream.py",
          "test_cp_5_12_6_zero_perturbation_three_chains_at_once"),
     ],

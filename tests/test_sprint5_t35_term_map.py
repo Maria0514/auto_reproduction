@@ -91,10 +91,12 @@ def test_cp351_humanize_hits_every_table_entry():
 @pytest.mark.parametrize(
     "key,expected",
     [
-        # T-S5-3-4 文案定稿清单——逐字入表，不得改写（AC-S5-07 措辞红线）。
-        ("conclusion_level:science", "复现成功（科学复现）"),
-        ("conclusion_level:engineering", "代码跑通（工程复现），论文实验结论未验证"),
-        ("conclusion_level:none", "未成功复现（降级）"),
+        # S8 四档（`T-S8-3-8`）：**恒等映射** —— 键是执行环节落盘的字面量，值就是
+        # 它本身（存在理由是保住守门扫描通道，不是做转换，见 `CP-3.8-2`）。
+        ("conclusion_level:复现成功", "复现成功"),
+        ("conclusion_level:部分复现", "部分复现"),
+        ("conclusion_level:仅代码跑通", "仅代码跑通"),
+        ("conclusion_level:失败", "失败"),
         ("annotation:simulation", "模拟/未验证内容"),
         ("annotation:credential_degraded", "凭证降级"),
         ("annotation:incomplete_execution", "执行不完整"),
@@ -110,9 +112,18 @@ def test_cp351_handoff_wording_verbatim(key: str, expected: str):
     assert TERM_LABELS[key] == expected
 
 
-def test_cp351_engineering_label_never_says_fuxian_chenggong():
-    """AC-S5-07 红线：engineering 档位文案禁"复现成功"字样（表级守门）。"""
-    assert "复现成功" not in TERM_LABELS["conclusion_level:engineering"]
+def test_cp351_conclusion_level_is_identity_mapping():
+    """〔S8 批次 3 换发〕四档文案是**恒等映射**，且档名本身不含旧两级档名。
+
+    旧断言是"engineering 档文案禁'复现成功'"；新契约下档位只有四档、文案与档名逐字
+    相同 ⇒ 换成两条**更强**的：①四条恒等（值与键一致，防有人偷偷改成英文内部键 +
+    中文展示名）；②四档文案里不出现任何内部标识符（沿用守门的黑名单口径）。
+    """
+    domain = _domain_values("conclusion_level")
+    assert domain == {"复现成功", "部分复现", "仅代码跑通", "失败"}
+    for value in domain:
+        assert TERM_LABELS[f"conclusion_level:{value}"] == value
+        assert "内部标识" not in TERM_LABELS[f"conclusion_level:{value}"]
 
 
 def test_cp351_unknown_value_fallback():
@@ -173,7 +184,10 @@ def test_cp351_covers_all_seven_graph_nodes():
 def test_cp351_covers_report_forms_conclusions_annotations_audit_decisions():
     """报告三形态 / 两级档位 / 三标注 / 三审计规则 / 三决策值——各 domain 值域精确对齐。"""
     assert _domain_values("report_form") == {"full_success", "code_only", "degraded"}
-    assert _domain_values("conclusion_level") == {"science", "engineering", "none"}
+    # S8 四档（T-S8-3-8）：值域仍是**精确集合等式**，只是从三项变四项。
+    assert _domain_values("conclusion_level") == {
+        "复现成功", "部分复现", "仅代码跑通", "失败",
+    }
     # annotation 第 4 值 scale_reduced 为 S7-08 新增（reporting._assemble_conclusion
     # 末尾追加）——集合等式**只加一项、不放宽形态**（仍是 ``==`` 精确对齐）。
     assert _domain_values("annotation") == {
@@ -313,19 +327,23 @@ def test_cp352_result_report_engineering_card_and_no_expected_column(tmp_path):
     at = _run_page(_make_report_controller(state), _REPORT_SCRIPT)
     assert not at.exception, at.exception
     text = _collect_text(at)
-    # 两级措辞（旧 dict 形态 expected → goal_checks 全未验证 → engineering）。
-    assert "代码跑通（工程复现），论文实验结论未验证" in text
-    assert "复现成功" not in text          # AC-S5-07 红线（engineering 全文禁词）
-    # 指标表删 expected 列（与报告正文 _comparison_table 同口径）。
-    assert "论文 baseline" in text
-    assert "计划 expected" not in text
+    # 〔S8 批次 3 换发〕无 `conclusion` 的旧快照 ⇒ 卡片走保守档（部分复现卡）、
+    # 且**不臆造"复现成功"**；旧的两级档名与三列对比表都已退场。
+    assert "部分复现" in text
+    assert "复现成功" not in text
+    assert "科学复现" not in text and "工程复现" not in text
+    assert "论文 baseline" not in text
     # 修复历程 error_category 中文化，裸值缺席。
     assert "依赖错误" in text
     assert "dependency" not in text
 
 
 def test_cp352_result_report_science_card(tmp_path):
-    """result_report（full_success/science）：回验全符合且无标注 → 「复现成功（科学复现）」。"""
+    """〔S8 批次 3 换发〕result_report：执行环节判「复现成功」→ 顶部卡片为「✅ 复现成功」。
+
+    旧断言是"回验全符合且无标注 → 科学复现"（两级档位由报告侧推导）；新契约下档位
+    由**执行环节**判、报告侧只呈现 ⇒ 改成直接喂一份 `conclusion.level == "复现成功"`。
+    """
     report = tmp_path / "report.md"
     report.write_text("# 报告\n回验全部符合。", encoding="utf-8")
     state = _report_state_base(str(report))
@@ -338,14 +356,22 @@ def test_cp352_result_report_science_card(tmp_path):
         "deliverables": ["复现报告"],
     }
     state["execution_result"] = {
-        "success": True, "metrics": {"acc": 0.9}, "logs": "ok", "errors": [],
+        "success": True, "logs": "ok", "errors": [],
         "artifacts": [], "runtime_seconds": 3.0, "environment_info": {},
-        "metrics_groups": {"main": {"acc": 0.9}, "baseline": {"acc": 0.5}},
+        "conclusion": {
+            "level": "复现成功",
+            "goal_checks": [{"description": "主实验优于基线", "verdict": "印证上了",
+                             "evidence_ids": ["E1"]}],
+            "evidence_ledger": [{"id": "E1", "path": "outputs/main/summary.json",
+                                 "value": "0.9", "ok": True}],
+            "result_blocks": [],
+        },
     }
     at = _run_page(_make_report_controller(state), _REPORT_SCRIPT)
     assert not at.exception, at.exception
     text = _collect_text(at)
-    assert "复现成功（科学复现）" in text
+    assert "✅ 复现成功" in text
+    assert "科学复现" not in text
 
 
 def test_cp352_result_report_degraded_humanized(tmp_path):
@@ -363,7 +389,9 @@ def test_cp352_result_report_degraded_humanized(tmp_path):
     at = _run_page(_make_report_controller(state), _REPORT_SCRIPT)
     assert not at.exception, at.exception
     text = _collect_text(at)
-    assert "未成功复现（降级）" in text
+    # 〔S8 批次 3 换发〕degraded 卡文案降级为**纯结构描述**（不带结论意味）。
+    assert "含失败环节的流程报告" in text
+    assert "未成功复现（降级）" not in text
     assert "执行验证（execution）" in text     # 降级节点：中文 +（内部名）括注
     assert "终止任务" in text                  # user_fix_decision:terminate
     assert "terminate" not in text             # 裸决策值缺席

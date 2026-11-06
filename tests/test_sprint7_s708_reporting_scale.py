@@ -63,11 +63,14 @@ def _frozen_now(monkeypatch: pytest.MonkeyPatch):
     return _FrozenDateTime
 
 
-def _clean_exec_result(**overrides: Any) -> Dict[str, Any]:
-    """全干净、success=True 的 ExecutionResult（无任何既有标注来源）。"""
+def _clean_exec_result(level: str = "部分复现", **overrides: Any) -> Dict[str, Any]:
+    """全干净、success=True 的 ExecutionResult（无任何既有标注来源）。
+
+    〔S8 批次 3〕补上执行环节落盘的 `conclusion`：档位不再由报告侧推导，测试要显式
+    给出"执行环节判了哪一档"。
+    """
     result: Dict[str, Any] = {
         "success": True,
-        "metrics": {"pass_rate": 0.66},
         "logs": "",
         "errors": [],
         "artifacts": [],
@@ -82,11 +85,14 @@ def _clean_exec_result(**overrides: Any) -> Dict[str, Any]:
             "attribution_unavailable": False,
         },
         "budget_truncated": False,
-        "metrics_groups": {
-            "main": {"pass_rate": 0.9},
-            "baseline": {"pass_rate": 0.1},
-        },
         "degraded_credentials": [],
+        "conclusion": overrides.pop("conclusion", {
+            "level": level,
+            "goal_checks": [{"description": "main 组 pass_rate 应高于 baseline",
+                             "verdict": "印证上了", "evidence_ids": []}],
+            "evidence_ledger": [],
+            "result_blocks": [],
+        }),
     }
     result.update(overrides)
     return result
@@ -176,34 +182,41 @@ def test_cp_5_9_1_scale_reduced_is_last_and_existing_three_order_intact():
     ]
 
 
-def test_cp_5_9_1_scale_reduced_forbids_science_level():
-    """**AC-S7-38 命门断言（CP-5.9-2 的验红对象）**：缩规模的复现强制不得评为科学复现。
+def test_cp_5_9_1_scale_reduced_never_changes_level_in_reporting():
+    """〔S8 批次 3 换发〕**报告侧不参与档位判定**：`scale_reduced` 只产标注，不压档。
 
-    本用例刻意把除 `scale_reduced` 外的一切都调成"够格 science"：success=True、
-    goal_checks 全"符合"、无 simulation / 无降级凭证 / 无缺步 / 无截断。**唯一**把
-    档位从 science 打下来的就是第 4 条标注映射 —— 删掉
-    ``annotations.append("scale_reduced")`` 后本条必须变红（dev-plan CP-5.9-2）。
+    ⚠ 口径变更（必须读懂再看断言）：S7-08 时"缩规模 ⇒ 强制不得评为科学复现"是由
+    **报告侧**的 `annotations and not annotations` 通道实现的；S8 起档位改由**执行环节**
+    （`_decide_conclusion` 的四条封顶 + agent 自报）决定，报告侧只取不判
+    （AC-S8-06③）。⇒ 本条能守、也应当守的只剩两件事：
+        ① 第 4 条标注**仍然点燃**（这条没变）；
+        ② 报告侧**原封不动**地返回执行环节给的档位 —— 既不抬（那会造假），
+           也不在这里压（那会形成第二套口径）。
+    "缩规模不得报高档"那条防线的**执行侧**守门不在本文件射程内（见 `docs/TODO.md`
+    B 区「四档封顶零回归守门」）。
     """
     state = _state(plan=_plan(scale_reduced=True))
     out = _assemble_conclusion(state, state["execution_result"], None)
-
-    # 前提自证：goal_checks 非空且全"符合"，success=True —— 即"若无第 4 条标注就该是
-    # science"。这两行让本用例在断言变红时能一眼区分"前提坏了"还是"映射被删了"。
-    assert out["goal_checks"], "前提：goal_checks 不应为空"
-    assert all(c.get("verdict") == "符合" for c in out["goal_checks"]), "前提：应全符合"
-
-    # 命门本体放最前，使验红时的失败信息直接读作"缩规模仍被评为科学复现"。
-    assert out["level"] != "science", "缩规模复现强制不得评为科学复现（AC-S7-38）"
-    assert out["level"] == "engineering"
     assert "scale_reduced" in out["annotations"]
+    conclusion_level = state["execution_result"]["conclusion"]["level"]
+    assert out["level"] == conclusion_level, (
+        f"报告侧篡改了档位：执行环节给 {conclusion_level!r}，报告侧给 {out['level']!r}"
+    )
+
+    # 反向自证：即便执行环节报的是最高档，报告侧也**不会**因为这条标注把它压下来。
+    state_top = _state(plan=_plan(scale_reduced=True))
+    state_top["execution_result"]["conclusion"]["level"] = "复现成功"
+    out_top = _assemble_conclusion(state_top, state_top["execution_result"], None)
+    assert out_top["level"] == "复现成功"
+    assert "scale_reduced" in out_top["annotations"]
 
 
-def test_cp_5_9_1_baseline_without_scale_reduced_still_reaches_science():
-    """对照组（证明上一条的降档确实来自第 4 条标注）：同样的 state 不带该键 → science。"""
+def test_cp_5_9_1_without_scale_reduced_no_annotation_level_unchanged():
+    """对照组：不带该键 ⇒ 无标注，且档位仍等于执行环节给的那一档（零扰动）。"""
     state = _state(plan=_plan())
     out = _assemble_conclusion(state, state["execution_result"], None)
     assert out["annotations"] == []
-    assert out["level"] == "science"
+    assert out["level"] == state["execution_result"]["conclusion"]["level"]
 
 
 @pytest.mark.parametrize("value", _FALSY_VARIANTS)
@@ -212,7 +225,6 @@ def test_cp_5_9_1_falsy_variants_do_not_annotate(value: Any):
     state = _state(plan=_plan(scale_reduced=value))
     out = _assemble_conclusion(state, state["execution_result"], None)
     assert out["annotations"] == []
-    assert out["level"] == "science"
 
 
 def test_cp_5_9_1_defensive_read_on_missing_or_malformed_plan():
@@ -377,8 +389,10 @@ def test_cp_5_9_5_term_map_has_new_entry_and_expected_total():
     assert humanize("annotation", "scale_reduced") == "缩小规模复现"
     # S8-05（T-S8-2-3，2026-08-11）：43 → 44，新增 error_category:no_verifiable_output
     # （新增 ErrorCategory 成员必须同批补 term_map 文案，否则 UI 会印内部值给用户；
-    #  详见 dev-plan P-S8-49）。⚠ 保持 `==`，禁止放宽为 `>=`。
-    assert len(TERM_LABELS) == 44, (
+    #  详见 dev-plan P-S8-49）。
+    # S8 批次 3（T-S8-3-8，2026-11-06）：44 → **45** —— `conclusion_level` 由三条
+    # （science / engineering / none）换成四档恒等映射，净 +1。⚠ 保持 `==`，禁止放宽。
+    assert len(TERM_LABELS) == 45, (
         "term_map 条数变了：T-5-11 的 EXPECTED_N 与本断言须同步更新"
     )
 
@@ -388,12 +402,16 @@ def test_cp_5_9_5_ui_conclusion_card_follows_downgrade_without_ui_change():
     故 `scale_reduced=True` 时 full_success 卡片自动落到"工程复现"档。"""
     result_report = importlib.import_module("ui.pages.result_report")
 
-    state_science = _state(plan=_plan())
-    state_scaled = _state(plan=_plan(scale_reduced=True))
-    assert result_report._conclusion_card_key("full_success", state_science) == (
+    # 〔S8 批次 3 换发〕卡片 key 现在**只由执行环节给的档位**决定：
+    # 「复现成功」→ science 卡；「部分复现」→ engineering 卡；其余/旧快照 → 保守卡。
+    state_success = _state(plan=_plan())
+    state_success["execution_result"]["conclusion"]["level"] = "复现成功"
+    state_partial = _state(plan=_plan(scale_reduced=True))
+    state_partial["execution_result"]["conclusion"]["level"] = "部分复现"
+    assert result_report._conclusion_card_key("full_success", state_success) == (
         "full_success_science"
     )
-    assert result_report._conclusion_card_key("full_success", state_scaled) == (
+    assert result_report._conclusion_card_key("full_success", state_partial) == (
         "full_success_engineering"
     )
     # 该模块确实未被本任务改动：仍是从 reporting 直接 import 同一判定函数。

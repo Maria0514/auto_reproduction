@@ -104,12 +104,12 @@ AC_COVERAGE_MAP: Dict[str, List[Tuple[str, List[str]]]] = {
     ],
     "AC-S5-07": [  # 两级结论措辞红线（CP-3.3-1 / CP-3.4-1 + CP-5.2-1 靶测）
         ("tests.test_sprint5_t33_conclusion", [
-            "test_cp_3_3_1_success_with_annotation_is_engineering_never_science",
-            "test_cp_3_3_1_all_match_no_annotation_is_science",
+            "test_cp_3_3_1_level_is_taken_verbatim_from_conclusion",
+            "test_cp_3_3_1_level_does_not_depend_on_success",
         ]),
         ("tests.test_sprint5_t34_report_render", [
-            "test_cp_3_4_1_engineering_wording_no_success_claim",
-            "test_cp_3_4_1_science_wording",
+            "test_cp_3_4_1_partial_wording_never_overclaims",
+            "test_cp_3_4_1_success_wording",
         ]),
         ("tests.test_sprint5_t52_regression_targets", [
             "test_cp_5_2_1_ac07_snapshot_regen_wording_vs_frozen_old_report",
@@ -117,9 +117,9 @@ AC_COVERAGE_MAP: Dict[str, List[Tuple[str, List[str]]]] = {
     ],
     "AC-S5-08": [  # 回验节三态 + 不宣告完全成功（CP-3.3-3 / CP-3.4-2）
         ("tests.test_sprint5_t33_conclusion", [
-            "test_cp_3_3_3_trend_match",
-            "test_cp_3_3_3_trend_mismatch",
-            "test_cp_3_3_3_trend_unverified_paths",
+            "test_cp_3_3_3_new_snapshot_checks_passed_through_untouched",
+            "test_cp_3_3_3_legacy_snapshot_all_unverified_with_note",
+            "test_cp_3_3_3_legacy_forms_never_crash",
         ]),
         ("tests.test_sprint5_t34_report_render", [
             "test_cp_3_4_2_goal_checks_three_states_rendered",
@@ -131,7 +131,7 @@ AC_COVERAGE_MAP: Dict[str, List[Tuple[str, List[str]]]] = {
             "test_cp_1_5_2_schema_expected_results_is_array_form",
         ]),
         ("tests.test_sprint5_t34_report_render", [
-            "test_cp_3_4_4_no_expected_column_and_groups_expanded",
+            "test_cp_3_4_4_result_blocks_rendered_in_order",
         ]),
     ],
     "AC-S5-10": [  # 对账入 execution_result + 报告 N/M 展示（CP-2.4-1/2 / CP-3.4-3）
@@ -229,9 +229,13 @@ AC_COVERAGE_MAP: Dict[str, List[Tuple[str, List[str]]]] = {
         ("tests.test_sprint5_t26_grouped_metrics", [
             "test_cp_2_6_3_env_info_rebuilt_key_packages_nonempty",
         ]),
+        # ⟦S8 批次 3 换发（2026-11-06）⟧ 原两条覆盖用例（"嵌套 baseline 降维无巨型
+        # dict" / "多组按组展开"）都挂在**已整体删除**的指标对比节上
+        # （`_render_metrics_comparison` / `_comparison_table`，架构 §5.9）⇒ 换成同一
+        # 条 AC 在新模型下的等价覆盖：结果块"按数组顺序 + 列名取自数据" + "空块不渲染"。
         ("tests.test_sprint5_t34_report_render", [
-            "test_cp_3_4_4_no_expected_column_and_groups_expanded",
-            "test_cp_3_4_4_nested_baseline_flattened_no_giant_dict",
+            "test_cp_3_4_4_result_blocks_rendered_in_order",
+            "test_cp_3_4_4_empty_blocks_do_not_render_section",
         ]),
         # ⟦T-S8-2-12 换发⟧ 原此处指向
         # `test_cp_5_2_1_ac20_fixture_parse_to_report_columns_chain`，该用例随

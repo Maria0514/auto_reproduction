@@ -701,17 +701,27 @@ def test_da_8_cp_7_7_1_grade_label_gone_from_user_text():
     （S7-06 同款失效模式）⇒ 本批顺手提为具名常量并登记进守门。
     """
     note = reporting_module._SUCCESS_CRITERIA_NOTE
-    assert "B 档" not in note
-    assert "档" not in note, "任何内部分档表述都不该出现在用户可见文案里"
+    # 〔S8 批次 3 换发〕原断言禁一切"档"字——那时"档"只会来自内部术语"B 档"。
+    # 四档制下"档位"是**面向用户的正当术语**（PRD v4.1 起四档档名就是用户文案），
+    # 故把红线收窄到原意：**内部代号**（B 档 / A 档 / science / engineering）不得出现。
+    assert "B 档" not in note and "A 档" not in note
+    for internal in ("science", "engineering", "conclusion_level", "_LEVEL_"):
+        assert internal not in note, f"用户可见文案禁裸内部标识：{internal}"
 
 
-def test_da_8_cp_7_7_2_three_conditions_stated():
-    """CP-7.7-2：口径句写全三个条件，且"仅供参考对比"半句逐字保留。"""
+def test_da_8_cp_7_7_2_source_of_criteria_stated():
+    """〔S8 批次 3 换发〕口径句改为说明**判据来源**，且不写死任何阈值。
+
+    旧断言要求"写全三个条件（退出码 / 指标 / 步骤跑完）+ 保留仅供参考对比"；四档制下
+    判据来自**计划里写明的本篇成功标准 + 执行环节逐条判断**，那三个条件退化为"客观
+    封顶"，写进口径句反而会把第二层硬编码回第一层（§0.5 红线 2）。
+    ⇒ 换成三条：①写清判据来源；②写清"系统只核物证、不另行判定"；③**不含任何具体阈值**。
+    """
     note = reporting_module._SUCCESS_CRITERIA_NOTE
-    assert "退出码" in note
-    assert "指标" in note
-    assert "计划里的步骤全部跑完" in note, "第三个条件必须写出来，否则文档与实现不符"
-    assert "仅供参考对比" in note and "**不做硬性结论判定**" in note
+    assert "执行环节" in note and "成功标准" in note
+    assert "不另行判定" in note
+    for threshold in ("退出码", "至少解析出", "大于", "小于", "≥", "≤"):
+        assert threshold not in note, f"口径句不得写死阈值/条件：{threshold}"
 
 
 def test_da_8_cp_7_7_5_umap_shaped_report_is_not_full_success(tmp_path):
@@ -740,7 +750,11 @@ def test_da_8_cp_7_7_5_umap_shaped_report_is_not_full_success(tmp_path):
     conclusion = reporting_module._assemble_conclusion(
         {"reproduction_plan": {"execution_steps": []}}, exec_result, None,
     )
-    assert conclusion["level"] == "none", "少跑步骤不得再评为'代码跑通'"
+    # 〔S8 批次 3 换发〕该 exec_result 没有 `conclusion` ⇒ 报告侧**不臆造档位**、
+    # 返回空串（旧实现回落到 "none"）。"少跑步骤不得报高档"这条改由执行环节的四条
+    # 封顶承担（本用例同时断言 incomplete_execution 标注仍在场）。
+    assert conclusion["level"] == "", "报告侧不得自行判定档位"
+    assert "incomplete_execution" in conclusion["annotations"]
     assert "incomplete_execution" in conclusion["annotations"]
 
 

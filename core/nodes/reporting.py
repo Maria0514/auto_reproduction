@@ -154,7 +154,12 @@ def _verify_expected_results(
     checks: List[Dict[str, str]] = []
 
     if isinstance(expected_results, dict):
-        items: List[Any] = [{"description": f"{key} = {value}"} for key, value in expected_results.items()]
+        # 嵌套值走 `_fmt_metric_value`（dict/list 给"共 N 项，未展开"摘要）——
+        # 绝不把 Python repr 整塞进回验表（旧 dict 形态的 `{...}` 会一路印给用户）。
+        items: List[Any] = [
+            {"description": f"{key} = {_fmt_metric_value(value)}"}
+            for key, value in expected_results.items()
+        ]
     elif isinstance(expected_results, list):
         items = expected_results
     else:
@@ -192,7 +197,7 @@ def _assemble_conclusion(
         3. 组装返回。
 
     🔴 **本函数内不得出现任何 ``level = ...`` 的条件赋值**（AC-S8-06③，
-    ``ast`` 扫赋值语句即可断言）：档位由执行环节照计划里写明的本篇达标线判出、
+    ``ast`` 扫赋值语句即可断言）：档位由执行环节照计划里写明的本篇成功标准判出、
     随 ``execution_result`` 一次落盘；报告环节**再判一次就是第二套口径**。
 
     🔴 **审计命中不再参与标注**（架构 §5.6(B) 裁定 2）：审计从"降档开关"改为
@@ -490,7 +495,7 @@ _SCALE_REDUCED_NOTE_LEAD: str = "本次是怎么缩的、这台机器够不够�
 #:     不改这句会出现文档与实现不符（原句只写了退出码与指标两条）。
 #: "指标对比表仅供参考、不做硬性判定"那半句**逐字保留**。
 _SUCCESS_CRITERIA_NOTE: str = (
-    "判定口径：**档位由执行环节照计划里写明的本篇标准判出**，系统逐条核验它交出的"
+    "判定口径：**档位由执行环节照计划里写明的**本篇成功标准**判出**，系统逐条核验它交出的"
     "物证能否对上；四条客观封顶（命令跑挂 / 计划步骤没跑完 / 支撑物证一条都不成立）"
     "只在它报高时往下压。本报告只如实呈现判据与物证，**不另行判定、也不写死阈值**。"
 )
@@ -535,15 +540,15 @@ _LEVEL_FAILED: str = "失败"
 #: 四档的「复现结论」横幅（`T-S8-3-8`，Maria 拍板 2：**结论一律由四档来说**）。
 #: 旧的两级档名已作废（PRD v4.1），本 Sprint 起只认四档。
 _LEVEL_BANNER_SUCCESS: str = (
-    "> ✅ **复现成功**：代码在隔离环境里跑通，并且计划里写明的**本篇达标线**经执行环节"
+    "> ✅ **复现成功**：代码在隔离环境里跑通，并且计划里写明的**本篇成功标准**经执行环节"
     "逐条判断、物证经系统核验，核心结论得到印证。"
 )
 _LEVEL_BANNER_PARTIAL: str = (
-    "> ☑️ **部分复现**：代码跑通、也交出了结果，但本篇达标线只被**部分印证**——"
+    "> ☑️ **部分复现**：代码跑通、也交出了结果，但本篇成功标准只被**部分印证**——"
     "未印证或无法核实的条目见下方「计划目标回验」。"
 )
 _LEVEL_BANNER_CODE_ONLY: str = (
-    "> ⚠️ **仅代码跑通**：代码跑通了，但没交出让本篇达标线成立的结果"
+    "> ⚠️ **仅代码跑通**：代码跑通了，但没交出让本篇成功标准成立的结果"
     "（细节见下方回验与结果节）。系统保留了已生成的代码与产物供人工接管。"
 )
 _LEVEL_BANNER_FAILED: str = (

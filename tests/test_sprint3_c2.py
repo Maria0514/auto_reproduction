@@ -119,14 +119,16 @@ def test_cp_c2_2_full_success(workspace):
     # 成功结论——[sp5 T-S5-3-4 适配，AC-S5-07] 本场景 expected_results 为旧 dict
     # 形态 → goal_checks 全"未验证" → conclusion=engineering：措辞为"代码跑通
     # （工程复现），论文实验结论未验证"，且全文禁"复现成功"（只换不弱化）。
-    assert "代码跑通（工程复现），论文实验结论未验证" in md
+    # 〔S8 批次 3 换发〕旧两级档名作废 ⇒ 该 state 无 conclusion，报告如实写
+    # "未包含结论档位"，同样满足"不宣告复现成功"这条原意。
+    assert "未包含结论档位" in md
     assert "复现成功" not in md
-    # 指标对比表：列头 + baseline 值 + 复现值
-    assert "指标对比" in md
-    assert "论文 baseline" in md and "本次复现值" in md
-    assert "accuracy" in md
-    assert "0.91" in md   # baseline
-    assert "0.893" in md  # 复现值
+    # 指标对比表已删（代码预设表头退场）⇒ 结果改由「结果块」承载；无块时整节不渲染。
+    assert "## 复现结果（由执行环节汇报）" not in md
+    assert "论文 baseline" not in md and "本次复现值" not in md
+    # 〔S8 批次 3 换发〕baseline 与复现值原先只在（已删的）对比表里出现 ⇒
+    # 现在报告**不印**这两列数字（不臆造并列），故不再断它们在场。
+    assert "论文 baseline" not in md and "本次复现值" not in md
     # artifact 清单
     assert "model.pt" in md
     assert "产物清单" in md
@@ -243,7 +245,8 @@ def test_cp_c2_4_degraded(workspace):
     out = reporting(state)
     md = Path(out["report_path"]).read_text(encoding="utf-8")
     # 降级结论 + 原因
-    assert "未成功复现" in md
+    # 〔S8 批次 3 换发〕degraded 卡文案降级为纯结构描述。
+    assert "含失败环节的流程报告" in md
     assert "降级原因" in md
     assert "execution" in md
     # node_errors 摘要解析出 error_category
@@ -487,26 +490,43 @@ def test_full_success_no_hard_verdict_wording(workspace):
     for forbidden in ("达标", "未达标", "不达标", "成功复现达到", "复现达到 baseline",
                       "超过 baseline", "通过验证", "PASS", "FAIL"):
         assert forbidden not in md, f"出现硬判定措辞: {forbidden}"
-    # 仍应并列三列数值
-    assert "0.9" in md and "0.92" in md and "0.99" in md
+    # 〔S8 批次 3 换发〕"并列三列数值"随对比表删除而消失 ⇒ 改守反面：
+    # 报告不得为这些数字自行搭一张对照表（不出现旧表头）。
+    assert "论文 baseline" not in md and "本次复现值" not in md
 
 
-def test_full_success_metrics_three_columns_present(workspace):
-    """对比表并列 baseline / 复现值 两列——[sp5 T-S5-3-4 适配，AC-S5-09] 删"计划
-    expected"列（S5-05 定性化），旧 dict expected 的数值经"计划目标回验"节仍可见
-    （只换不弱化：新增"无 expected 列"负断言）。"""
+def test_full_success_result_blocks_render_agent_columns(workspace):
+    """〔S8 批次 3 换发〕结果节按执行环节汇报的块渲染：列名取自块、格子逐字保留。
+
+    旧断言守"对比表并列 baseline / 复现值两列、无计划 expected 列"——三列表与那两个
+    字段都已删除（`T-S8-3-2` / `T-S8-2-8`）。新模型下列名**由 agent 决定**，代码只印。
+    """
     state = _base_state(workspace)
     state["paper_analysis"] = {"baseline_results": {"f1": 0.8}}
-    state["reproduction_plan"] = {"expected_results": {"f1": 0.82}, "deliverables": []}
+    state["reproduction_plan"] = {"expected_results": [], "deliverables": []}
     state["execution_result"] = {
-        "success": True, "metrics": {"f1": 0.79}, "logs": "", "errors": [],
-        "artifacts": [], "runtime_seconds": 1.0, "environment_info": {},
+        "success": True, "logs": "", "errors": [], "artifacts": [],
+        "runtime_seconds": 1.0, "environment_info": {},
+        "conclusion": {
+            "level": "部分复现",
+            "goal_checks": [],
+            "evidence_ledger": [],
+            "result_blocks": [
+                {"title": "主实验", "note": "来自 outputs/main/summary.json",
+                 "columns": ["方法", "f1"],
+                 "rows": [["ours", "0.79"], ["paper", "0.8"]],
+                 "evidence_ids": [], "caveats": []},
+            ],
+        },
     }
     md = Path(reporting(state)["report_path"]).read_text(encoding="utf-8")
-    assert "论文 baseline" in md and "本次复现值" in md
-    assert "计划 expected" not in md  # AC-S5-09：对比表无 expected 列
-    # baseline / 复现值仍并列渲染；旧 expected 数值经回验节"未验证"条目可见
-    assert "0.8" in md and "0.82" in md and "0.79" in md
+    assert "## 复现结果（由执行环节汇报）" in md
+    assert "#### 主实验" in md
+    assert "| 方法 | f1 |" in md
+    assert "0.79" in md and "0.8" in md
+    # 代码不预设形状：旧的写死表头一律不在
+    assert "论文 baseline" not in md and "本次复现值" not in md
+    assert "计划 expected" not in md
 
 
 def test_full_success_empty_metrics_no_crash(workspace):
@@ -519,10 +539,12 @@ def test_full_success_empty_metrics_no_crash(workspace):
         "artifacts": [], "runtime_seconds": 1.0, "environment_info": {},
     }
     md = Path(reporting(state)["report_path"]).read_text(encoding="utf-8")
-    # [sp5 T-S5-3-4 适配，AC-S5-07] goal_checks 为空 → engineering 措辞（只换不弱化）
-    assert "代码跑通（工程复现），论文实验结论未验证" in md
+    # 〔S8 批次 3 换发〕该 state 无 conclusion ⇒ 如实写"未包含结论档位"；
+    # 结果节因无块而整节不渲染（不再是旧的那句"无可对比指标"—— 那句话把假因当结论）。
+    assert "未包含结论档位" in md
     assert "复现成功" not in md
-    assert "无可对比指标" in md
+    assert "无可对比指标" not in md
+    assert "## 复现结果（由执行环节汇报）" not in md
 
 
 # ----------------------------- node_errors error_category 解析正确性 -----------------------------
@@ -641,7 +663,8 @@ def test_robust_all_optional_fields_missing_degraded(workspace):
     out = reporting(state)
     md = Path(out["report_path"]).read_text(encoding="utf-8")
     assert md.strip()
-    assert "未成功复现" in md  # 走 degraded（exec_result 缺失）
+    # 〔S8 批次 3 换发〕degraded 卡文案降级为纯结构描述。
+    assert "含失败环节的流程报告" in md  # 走 degraded（exec_result 缺失）
     # [sp5 T-S5-3-2 适配] 两键 + honesty_audit 单值（CP-C2-5 显式扩展，R-7）
     assert set(out.keys()) == {"report_path", "current_step", "honesty_audit"}
 
@@ -656,10 +679,13 @@ def test_robust_paper_analysis_and_plan_none_full_success(workspace):
         "artifacts": [], "runtime_seconds": 1.0, "environment_info": {},
     }
     md = Path(reporting(state)["report_path"]).read_text(encoding="utf-8")
-    # [sp5 T-S5-3-4 适配，AC-S5-07] plan=None → goal_checks 空 → engineering 措辞
-    assert "代码跑通（工程复现），论文实验结论未验证" in md
+    # 〔S8 批次 3 换发〕plan=None / exec_result=None ⇒ 无 conclusion ⇒ 不臆造档位；
+    # 原意"不得宣告复现成功"一字未变。
+    assert "未包含结论档位" in md
     assert "复现成功" not in md
-    assert "0.5" in md  # 复现值仍渲染（baseline 缺失列为占位）
+    # 〔S8 批次 3 换发〕复现值原由对比表渲染；表删后这些数字不再进报告 ⇒ 断言改为
+    # "不得凭空搭表"，与上面两条同口径。
+    assert "本次复现值" not in md
 
 
 def test_robust_fix_history_none_degraded(workspace):
@@ -672,7 +698,8 @@ def test_robust_fix_history_none_degraded(workspace):
     state["node_errors"] = None
     state["degraded_nodes"] = None
     md = Path(reporting(state)["report_path"]).read_text(encoding="utf-8")
-    assert "未成功复现" in md
+    # 〔S8 批次 3 换发〕degraded 卡文案降级为纯结构描述。
+    assert "含失败环节的流程报告" in md
 
 
 def test_robust_code_only_plan_none(workspace):

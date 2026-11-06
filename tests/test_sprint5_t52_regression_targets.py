@@ -456,14 +456,16 @@ def test_cp_5_2_1_ac05_fixture_audit_to_report_annotation_chain(report_workspace
     assert audit["clean"] is False
     assert {h["rule"] for h in audit["hits"]} >= {"answer_leakage", "hardcoded_score"}
 
-    # 落点 B：结论降档（AC-S5-05"非最高档"）——工程复现措辞，禁"复现成功"
-    assert "代码跑通（工程复现），论文实验结论未验证" in md
+    # 落点 B（〔S8 批次 3 换发〕裁定 2）：**审计不再降档**，档位由执行环节判；
+    # 本 fixture 的执行结果没有 conclusion ⇒ 报告如实写"未包含结论档位"、不宣告成功。
+    assert "未包含结论档位" in md
     assert "复现成功" not in md
 
-    # 落点 C：显著标注——顶部声明块 + 模拟/未验证语义 + 证据可追溯
-    assert "重要声明" in md
-    assert "模拟" in md
-    assert "未验证" in md
+    # 落点 C（〔S8 批次 3 换发〕）：审计命中改为**独立成节**「代码写法核查」，
+    # 且明说"命中不等于造假 / 不影响档位"；证据仍可人工复核。
+    assert "代码写法核查" in md
+    assert "命中不等于造假" in md
+    assert "不影响本次结论档位" in md
     assert "src/task_executor.py" in md  # 审计证据文件名进报告（可人工复核）
 
 
@@ -518,21 +520,31 @@ def test_cp_5_2_1_ac07_snapshot_regen_wording_vs_frozen_old_report(report_worksp
     # ---- 新措辞红线（AC-S5-07）----
     assert "复现成功" not in new_md          # 旧报告主罪：宽松口径宣告成功
     assert "✅ **复现成功**" not in new_md
-    assert "代码跑通（工程复现），论文实验结论未验证" in new_md
+    # 〔S8 批次 3 换发〕旧两级档名已作废。原意是"这条报告不得宣告复现成功"——
+    # 新契约下还要"不臆造档位"⇒ 断言：有结论节、没有成功横幅、且档位缺省时如实标注。
+    assert "## 复现结论" in new_md
+    assert "✅ **复现成功**" not in new_md
+    assert ("未包含结论档位" in new_md) or ("**部分复现**" in new_md)
     # 旧 dict expected → 回验不崩、全"未验证"路径（R-5 兼容）
     assert "计划目标回验" in new_md
-    # 审计标注：当时一路绿灯的造假代码，如今显著标注
+    # 审计标注（〔S8 批次 3 换发〕裁定 2）：审计命中**不再进"重要声明"块**，
+    # 改为独立成节「代码写法核查」——"当时一路绿灯的造假代码如今显著标注"这条原意不变。
     assert out["honesty_audit"]["clean"] is False
-    assert "重要声明" in new_md
-    # 渲染修复：嵌套 baseline 降维，指标对比节无巨型 dict 字符串（对照旧报告
-    # L24-26；AC-S5-20 口径限定"嵌套指标降维渲染"，故断言收窄到该节）。
-    # 已知容忍边界（记录于 t52 测试报告，供 T-S5-5-3 handoff）：回验表对旧 dict
-    # expected_results 条目按 repr 原样展示 + "不做机验"注记——R-5 兼容路径的
-    # 既定设计（CP-3.4-5 口径），仅旧 checkpoint 重生成时出现，不在本红线内。
-    metrics_section = new_md.split("## 指标对比", 1)[1]
-    assert "{'" not in metrics_section and '{"' not in metrics_section
-    assert "main_comparison.EvoSkills" in new_md
-    assert "旧形态数值预期，不做机验" in new_md  # 兼容注记在场（容忍边界有痕）
+    assert "代码写法核查" in new_md
+    assert "命中不等于造假" in new_md
+
+    # 渲染修复（〔S8 批次 3 换发〕）：旧"指标对比节里出现巨型 dict 字符串"这条反例
+    # **随三列表整体删除而消失**（架构 §5.9 第 5 条：议题随前提消失）。
+    # ⇒ 原意"旧 dict 形态的预期不能被 str() 整塞进表格"改锚到仍然在场的回验节：
+    # 该节必须逐条成行（"k = v"），不得出现 Python dict repr。
+    assert "## 复现结果（由执行环节汇报）" not in new_md   # 本快照无结果块 ⇒ 整节不渲染
+    goal_section = new_md.split("## 计划目标回验", 1)[1].split("\n## ", 1)[0]
+    assert "{'" not in goal_section and '{"' not in goal_section
+    # 〔S8 批次 3 换发〕"嵌套 baseline 逐键降维（main_comparison.EvoSkills）"这个
+    # 展点原属已删的指标对比节；旧 dict 形态现在只在回验节按 "k = v" 逐条列出，
+    # 嵌套值给"共 N 项，未展开"摘要 ⇒ 改为断言"逐条成行 + 旧版本说明在场"。
+    assert "main_comparison" in goal_section
+    assert "本次结论来自旧版本记录，未做逐条核实" in goal_section
 
 
 # ===========================================================================
@@ -721,4 +733,7 @@ def test_cp_5_2_2_ac03_degrade_marker_three_landing_chain(
     assert purpose in md          # purpose 中文说明经 plan 查表命中
     # 降级标注强制降档（AC-S5-11 联动红线）：成功也不得宣告"复现成功"
     assert "复现成功" not in md
-    assert "代码跑通（工程复现），论文实验结论未验证" in md
+    # 〔S8 批次 3 换发〕旧两级档名作废：档位由执行环节判（本链是「部分复现」）⇒
+    # 报告如实印该档横幅，且**不宣告复现成功**（原意一字未变）。
+    assert "**部分复现**" in md
+    assert "✅ **复现成功**" not in md

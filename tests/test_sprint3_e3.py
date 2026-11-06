@@ -265,12 +265,16 @@ def test_cp_e3_2_full_success_card(tmp_path):
     at = _run(_make_controller_mock(_make_full_success_state(str(report))))
     assert not at.exception, at.exception
     text = _collect_text(at)
-    assert "代码跑通（工程复现）" in text
-    assert "论文实验结论未验证" in text
+    # 〔S8 批次 3 换发〕旧两级档名已作废 ⇒ 卡片按四档之一呈现（此处无 conclusion
+    # 的旧快照走保守档"部分复现"卡）。
+    assert "部分复现" in text
+    assert "科学复现" not in text and "工程复现" not in text
     # AC-S5-07 红线：engineering 卡片禁"复现成功"字样（报告 md fixture 已避开该词）。
     assert "复现成功" not in text
     # B 档口径：不做硬性结论判定（Q-S3-01）。
-    assert "不做硬性结论" in text or "不做任何硬性" in text
+    # 卡片不再复述"不做硬性结论"（那句话原属旧对比表说明）；新契约下卡片只负责
+    # 说明"这一档什么意思"，判定口径统一由报告正文的「复现结论」与回验节承载。
+    assert "以报告正文" in text or "报告全文" in text
 
 
 def test_cp_e3_2_code_only_card(tmp_path):
@@ -293,7 +297,8 @@ def test_cp_e3_2_degraded_card(tmp_path):
     at = _run(_make_controller_mock(_make_degraded_state(str(report))))
     assert not at.exception, at.exception
     text = _collect_text(at)
-    assert "未成功复现" in text
+    # 〔S8 批次 3 换发〕degraded 卡改为纯结构描述，不再带结论意味。
+    assert "含失败环节的流程报告" in text
     assert "降级原因" in text
 
 
@@ -307,40 +312,51 @@ def test_cp_e3_2_card_spec_covers_all_three_forms():
     assert set(mod._FORM_CARD_SPEC.keys()) == {
         "full_success_science", "full_success_engineering", "code_only", "degraded",
     }
-    assert "复现成功（科学复现）" in mod._FORM_CARD_SPEC["full_success_science"][0]
+    assert "复现成功" in mod._FORM_CARD_SPEC["full_success_science"][0]
+    assert "科学复现" not in mod._FORM_CARD_SPEC["full_success_science"][0]
     # AC-S5-07 红线：engineering 卡片标题/描述均禁"复现成功"字样。
     eng_title, eng_desc = mod._FORM_CARD_SPEC["full_success_engineering"][:2]
-    assert "代码跑通（工程复现）" in eng_title
+    assert "部分复现" in eng_title
     assert "复现成功" not in eng_title and "复现成功" not in eng_desc
     assert "仅生成代码" in mod._FORM_CARD_SPEC["code_only"][0]
-    assert "未成功复现" in mod._FORM_CARD_SPEC["degraded"][0]
+    assert "含失败环节的流程报告" in mod._FORM_CARD_SPEC["degraded"][0]
 
 
 # =========================================================================== #
 # CP-E3-3：指标对比表 + artifact 清单 + 修复历程 + deliverables 区块渲染
 # =========================================================================== #
-def test_cp_e3_3_metric_comparison_rows_union_and_no_judgement():
-    """CP-E3-3：指标对比表行取 baseline/expected/复现 三方并集，缺值用 None；不出达标判定。"""
+def test_cp_e3_3_result_block_rows_take_block_columns():
+    """〔S8 批次 3 换发〕结果页行构造：列名**全部取自块数据**，逐格保留。
+
+    旧断言守的是"指标行取 baseline/expected/复现 三方并集、缺值 None"；三列表与那两个
+    字段都已删除（`T-S8-3-2` / `T-S8-2-8`）⇒ 换成守"块怎么来就怎么印"这条更根本的：
+    列名与表头**不许由代码决定**，缺格不补、不猜、不排序。
+    """
     mod = _report_mod()
-    state = _make_full_success_state("/tmp/x.md")
-    # baseline 仅 recall@5；expected 有 recall@5 + f1；复现有 recall@5 + f1。
-    rows = mod._metric_comparison_rows(state)
-    metric_names = {r["指标 (Metric)"] for r in rows}
-    assert metric_names == {"recall@5", "f1"}
-    # f1 在 baseline 缺失 → None（render 层渲染为「—」）。
-    f1_row = next(r for r in rows if r["指标 (Metric)"] == "f1")
-    assert f1_row["论文 baseline"] is None
-    assert f1_row["本次复现值"] == 0.71
-    # B 档：行里绝不出现「达标」「不达标」结论键。
-    for r in rows:
-        assert "达标" not in "".join(str(k) for k in r.keys())
+    block = {
+        "title": "主要指标", "note": "",
+        "columns": ["方法", "recall@5", "f1"],
+        "rows": [["ours", "0.71", ""], ["base", "0.62", "0.55"]],
+        "evidence_ids": [], "caveats": [],
+    }
+    rows = mod._block_rows(block)
+    assert [list(r.keys()) for r in rows] == [["方法", "recall@5", "f1"]] * 2
+    assert rows[0]["recall@5"] == "0.71"
+    assert rows[0]["f1"] == ""          # 缺格留空，不补 None、不猜值
+    assert rows[1]["f1"] == "0.55"
+    # 绝不出现"达标 / 不达标"这类结论列
+    for row in rows:
+        assert not any("达标" in key for key in row)
 
 
-def test_cp_e3_3_metric_rows_empty_when_no_metrics():
-    """CP-E3-3 边界：三方指标全空 → 返回空列表（render 给「无可对比指标」caption）。"""
+def test_cp_e3_3_result_block_rows_empty_when_no_blocks():
+    """〔S8 批次 3 换发〕无结果块 ⇒ 行列表为空（渲染层给空态文案）。"""
     mod = _report_mod()
-    rows = mod._metric_comparison_rows({"execution_result": {"metrics": {}}})
-    assert rows == []
+    assert mod._block_rows({}) == []
+    assert mod._block_rows({"columns": [], "rows": [["x"]]}) == []
+    assert mod._result_blocks({"result_blocks": []}) == []
+    assert mod._result_blocks({"result_blocks": None}) == []
+    assert mod._result_blocks(None) == []
 
 
 def test_cp_e3_3_artifact_and_deliverable_lists():
@@ -383,8 +399,10 @@ def test_cp_e3_3_full_success_sections_rendered(tmp_path):
     at = _run(_make_controller_mock(_make_full_success_state(str(report))))
     assert not at.exception, at.exception
     text = _collect_text(at)
-    assert "指标对比" in text
-    assert "recall@5" in text
+    # 〔S8 批次 3 换发〕指标对比表已删 ⇒ 结果节改为「复现结果」，内容来自结果块
+    # （本 fixture 没有 conclusion/块 ⇒ 印空态文案，故此处只断节标题与入口）。
+    assert "复现结果" in text
+    assert "本次执行未汇报可展示的结果块" in text
     assert "产物清单" in text
     assert "result.json" in text
     assert "修复历程" in text
@@ -501,7 +519,8 @@ def test_render_with_none_state_does_not_crash():
     assert not at.exception, at.exception
     # 空 state → _determine_report_form 返回 degraded（探针实证）。
     text = _collect_text(at)
-    assert "未成功复现" in text
+    # 〔S8 批次 3 换发〕degraded 卡改为纯结构描述，不再带结论意味。
+    assert "含失败环节的流程报告" in text
 
 
 def test_render_empty_dict_state_degraded():
@@ -510,4 +529,5 @@ def test_render_empty_dict_state_degraded():
     at = _run(controller)
     assert not at.exception, at.exception
     text = _collect_text(at)
-    assert "未成功复现" in text
+    # 〔S8 批次 3 换发〕degraded 卡改为纯结构描述，不再带结论意味。
+    assert "含失败环节的流程报告" in text

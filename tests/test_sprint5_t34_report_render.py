@@ -105,11 +105,35 @@ def workspace(tmp_path, monkeypatch):
     return ws
 
 
-def _exec_result(**overrides: Any) -> Dict[str, Any]:
-    """11 键 ExecutionResult（sp5 全量形态），默认全干净、success=True。"""
+def _conclusion(level: str = "部分复现", **overrides: Any) -> Dict[str, Any]:
+    """执行环节落盘的 `conclusion`（S8 形态，报告侧只取不判）。"""
+    data: Dict[str, Any] = {
+        "level": level,
+        "goal_checks": [
+            {"description": "EvoSkills 组 pass_rate 应高于 no_skill 基线",
+             "verdict": "印证上了", "evidence_ids": ["E1"]},
+            {"description": "self_generated 基线 mean_score 应高于 no_skill 基线",
+             "verdict": "无法核实", "evidence_ids": []},
+        ],
+        "evidence_ledger": [
+            {"id": "E1", "path": "outputs/evoskills_smoke/summary.json",
+             "value": "0.6667", "ok": True},
+        ],
+        "result_blocks": [
+            {"title": "主要指标", "note": "来自 outputs/evoskills_smoke/summary.json",
+             "columns": ["方法", "pass_rate"],
+             "rows": [["EvoSkills", "0.6667"], ["no_skill", "0.0"]],
+             "evidence_ids": ["E1"], "caveats": []},
+        ],
+    }
+    data.update(overrides)
+    return data
+
+
+def _exec_result(level: str = "部分复现", **overrides: Any) -> Dict[str, Any]:
+    """ExecutionResult（S8 形态：`metrics` / `metrics_groups` 已删，含 `conclusion`）。"""
     result: Dict[str, Any] = {
         "success": True,
-        "metrics": {"pass_rate": 0.6666666666666666},
         "logs": "",
         "errors": [],
         "artifacts": [],
@@ -124,8 +148,8 @@ def _exec_result(**overrides: Any) -> Dict[str, Any]:
             "attribution_unavailable": False,
         },
         "budget_truncated": False,
-        "metrics_groups": copy.deepcopy(FIXTURE_GROUPS),
         "degraded_credentials": [],
+        "conclusion": overrides.pop("conclusion", _conclusion(level)),
     }
     result.update(overrides)
     return result
@@ -176,36 +200,35 @@ def _render(state: Dict[str, Any]) -> str:
 # ===========================================================================
 
 
-def test_cp_3_4_1_science_wording(workspace):
-    """science（全"符合"+ 无标注）→ 正常宣告"复现成功（科学复现）"。"""
-    state = _state(workspace, _exec_result())
+def test_cp_3_4_1_success_wording(workspace):
+    """〔S8 批次 3 换发〕执行环节判「复现成功」⇒ 报告正文出现该档横幅。
+
+    旧断言是"回验全符合 + 无标注 ⇒ science 措辞"（档位由报告侧推导）；新契约下
+    档位由执行环节判、报告侧只呈现 ⇒ 直接喂 `level="复现成功"`。
+    """
+    state = _state(workspace, _exec_result(level="复现成功"))
     md = _render(state)
     assert _determine_report_form(state) == "full_success"
-    assert "复现成功（科学复现）" in md
-    # 无标注 → 无顶部声明块
-    assert "重要声明" not in md
-    # 回验小结全符合
-    assert "全部条目符合计划预期" in md
+    assert "**复现成功**" in md
+    assert "科学复现" not in md and "工程复现" not in md
 
 
-def test_cp_3_4_1_engineering_wording_no_success_claim(workspace):
-    """engineering（标注触发降档）→ 目标措辞 + 全文禁"复现成功"字样
-    （"复现成功（科学复现）"整串也不许出现）。"""
-    state = _state(workspace, _exec_result(), simulation_notice="评测部分为模拟实现")
+def test_cp_3_4_1_partial_wording_never_overclaims(workspace):
+    """「部分复现」⇒ 只宣告部分印证，**全文不得出现"复现成功"**（防夸大，R-S8-01）。"""
+    state = _state(workspace, _exec_result(level="部分复现"))
     md = _render(state)
-    assert "代码跑通（工程复现），论文实验结论未验证" in md
-    assert "复现成功" not in md  # 红线：整串"复现成功（科学复现）"同被排除
+    assert "**部分复现**" in md
+    assert "复现成功" not in md
 
 
-def test_cp_3_4_1_engineering_via_unverified_goal(workspace):
-    """engineering（goal_checks 含"未验证"）→ 同样禁"复现成功"、含目标措辞。"""
-    state = _state(
-        workspace,
-        _exec_result(),
-        expected_results=[{"description": "loss 应收敛", "trend": None}],
-    )
+@pytest.mark.parametrize("level,needle", [("仅代码跑通", "**仅代码跑通**"), ("失败", "**失败**")])
+def test_cp_3_4_1_degraded_two_levels_render_their_own_banner(workspace, level, needle):
+    """degraded 形态下后两档各自出横幅（『仅代码跑通』不再被写成"未成功复现"）。"""
+    state = _state(workspace, _exec_result(level=level, success=False))
     md = _render(state)
-    assert "代码跑通（工程复现），论文实验结论未验证" in md
+    assert _determine_report_form(state) == "degraded"
+    assert needle in md
+    assert "未成功复现" not in md
     assert "复现成功" not in md
 
 
@@ -215,46 +238,46 @@ def test_cp_3_4_1_engineering_via_unverified_goal(workspace):
 
 
 def test_cp_3_4_2_goal_checks_three_states_rendered(workspace):
-    """三态各一条 → 回验表逐条渲染"符合/不符/未验证"，且整体不宣告完全成功。"""
-    expected = [
-        copy.deepcopy(GOOD_EXPECTED[0]),          # 符合
-        copy.deepcopy(MISMATCH_ENTRY),            # 不符
-        {"description": "生成样例应可读", "trend": None},  # 未验证
+    """新三态（印证上了 / 没印证上 / 无法核实）各一条 → 回验表逐条渲染且带物证列。"""
+    checks = [
+        {"description": "EvoSkills 组 pass_rate 应高于 no_skill 基线",
+         "verdict": "印证上了", "evidence_ids": ["E1"]},
+        {"description": "no_skill 基线应高于 EvoSkills（反向断言）",
+         "verdict": "没印证上", "evidence_ids": []},
+        {"description": "生成样例应可读", "verdict": "无法核实", "evidence_ids": []},
     ]
-    state = _state(workspace, _exec_result(), expected_results=expected)
+    state = _state(workspace, _exec_result(conclusion=_conclusion(goal_checks=checks)))
     md = _render(state)
     assert "计划目标回验" in md
-    assert "EvoSkills 组 pass_rate 应高于 no_skill 基线" in md
-    assert "no_skill 基线应高于 EvoSkills（反向断言）" in md
-    assert "生成样例应可读" in md
-    assert "✅ 符合" in md and "❌ 不符" in md and "⚠️ 未验证" in md
-    # 存在不符/未验证 → 明示不作完全成功宣告 + 结论卡片按 engineering 措辞
-    assert "整体结论不作科学复现（完全成功）级别的宣告" in md
-    assert "代码跑通（工程复现），论文实验结论未验证" in md
-    assert "复现成功" not in md
+    for text in ("EvoSkills 组 pass_rate 应高于 no_skill 基线",
+                 "no_skill 基线应高于 EvoSkills（反向断言）", "生成样例应可读"):
+        assert text in md
+    assert "✅ 印证上了" in md and "❌ 没印证上" in md and "⚠️ 无法核实" in md
+    # 小结：存在「没印证上 / 无法核实」⇒ 如实说明未得到完全验证
+    assert "尚未得到完全验证" in md
+    # 物证列按台账回查（E1 → 路径）
+    assert "outputs/evoskills_smoke/summary.json" in md
 
 
-def test_cp_3_4_2_all_match_science_summary(workspace):
-    """全"符合"→ 回验小结正面陈述 + science 正常宣告（与降档路径互为正控制）。"""
-    state = _state(workspace, _exec_result())
+def test_cp_3_4_2_all_confirmed_summary(workspace):
+    """三条全部「印证上了」→ 回验小结正面陈述。"""
+    checks = [
+        {"description": f"预期 {i}", "verdict": "印证上了", "evidence_ids": []}
+        for i in range(3)
+    ]
+    state = _state(workspace, _exec_result(conclusion=_conclusion(goal_checks=checks)))
     md = _render(state)
-    assert "计划目标回验" in md
-    assert "✅ 符合" in md
-    assert "全部条目符合计划预期" in md
-    assert "复现成功（科学复现）" in md
-    assert "不符" not in md.split("计划目标回验")[1].split("##")[0].replace(
-        "三态：符合 / 不符 / 未验证", ""
-    )  # 表体无"不符"判定（口径说明行除外）
+    assert "全部条目都已印证上计划预期" in md
+    assert "尚未得到完全验证" not in md
 
 
 def test_cp_3_4_2_empty_goal_checks_note(workspace):
-    """goal_checks 为空（计划无预期）→ 回验节仍在场并给出提示，不宣告完全成功。"""
-    state = _state(workspace, _exec_result(), expected_results=[])
+    """goal_checks 为空（计划无预期）→ 回验节仍在场并给出提示。"""
+    state = _state(workspace, _exec_result(conclusion=_conclusion(goal_checks=[])),
+                   expected_results=[])
     md = _render(state)
     assert "计划目标回验" in md
     assert "未提供可回验的预期结果" in md
-    assert "代码跑通（工程复现），论文实验结论未验证" in md
-    assert "复现成功" not in md
 
 
 # ===========================================================================
@@ -291,9 +314,10 @@ def test_cp_3_4_3_reconciliation_n_of_m_unexecuted_and_truncation(workspace):
     # 顶部声明块：incomplete_execution 标注（AC-S5-11）
     assert "重要声明" in md
     assert "执行不完整" in md
-    # 未全部执行 → 禁静默 success 措辞（强制降档有痕）
+    # 未全部执行 → 报告如实呈现档位与标注，且不得出现"复现成功"这种抬高措辞
     assert "复现成功" not in md
-    assert "代码跑通（工程复现），论文实验结论未验证" in md
+    assert "**部分复现**" in md
+    assert "执行不完整" in md
 
 
 def test_cp_3_4_3_attribution_unavailable_honest_raw_commands(workspace):
@@ -390,55 +414,41 @@ def test_cp_3_4_3_notice_block_incomplete_with_budget(workspace):
 # ===========================================================================
 
 
-def test_cp_3_4_4_no_expected_column_and_groups_expanded(workspace):
-    """对比表无"计划 expected"列；metrics_groups 三组逐组展开且"本次复现值"非空。"""
-    state = _state(workspace, _exec_result())
+def test_cp_3_4_4_result_blocks_rendered_in_order(workspace):
+    """〔S8 批次 3 换发〕结果块按数组顺序渲染、列名取自块数据、导语带核验边界。
+
+    旧断言守的是"对比表无 expected 列 + 三组逐组展开"；三列表已被整体删除
+    （`T-S8-3-2`），结果形状改由执行环节决定 ⇒ 换成守"块怎么来就怎么印"。
+    """
+    blocks = [
+        {"title": "主要指标", "note": "来自 outputs/main/summary.json",
+         "columns": ["方法", "pass_rate"],
+         "rows": [["EvoSkills", "0.6667"], ["no_skill", "0.0"]],
+         "evidence_ids": ["E1"], "caveats": []},
+        {"title": "消融实验", "note": "", "columns": ["配置", "分数"],
+         "rows": [["full", "0.71"], ["wo_evolution", "0.49"]],
+         "evidence_ids": [], "caveats": ["本块有 1 处文本已截断，完整内容见产物文件"]},
+    ]
+    state = _state(workspace, _exec_result(conclusion=_conclusion(result_blocks=blocks)))
     md = _render(state)
-    assert "指标对比" in md
-    assert "论文 baseline" in md and "本次复现值" in md
-    assert "计划 expected" not in md  # AC-S5-09：删列
-    # 三组逐组展开（组名 = 产物目录相对路径）
-    for group in ("evoskills_smoke", "baselines/no_skill", "baselines/self_generated"):
-        assert f"组 `{group}`" in md
-    # 组内"本次复现值"非空（4g 精度格式化）
-    assert "0.6667" in md      # pass_rate
-    assert "0.9667" in md      # mean_oracle_score / mean_score
-    assert "0.06667" in md     # no_skill mean_score
+    assert "## 复现结果（由执行环节汇报）" in md
+    assert "未逐格核对表内每一个数字" in md
+    # 数组顺序、列名取自数据、数值逐格保留
+    assert md.index("#### 主要指标") < md.index("#### 消融实验")
+    assert "| 方法 | pass_rate |" in md and "| 配置 | 分数 |" in md
+    assert "0.6667" in md and "0.71" in md
+    # 块级 caveat 印在结果节导语之前
+    assert md.index("本块有 1 处文本已截断") < md.index("未逐格核对表内每一个数字")
+    # 旧三列对比表彻底退场
+    assert "论文 baseline" not in md and "本次复现值" not in md
 
 
-def test_cp_3_4_4_nested_baseline_flattened_no_giant_dict(workspace):
-    """嵌套 baseline（回归样本形态）逐键行降维，全文无巨型 dict 字符串。"""
-    state = _state(workspace, _exec_result())
-    state["paper_analysis"] = {
-        "baseline_results": {
-            "main_comparison": {"EvoSkills": 71.1, "No-Skill_Baseline": 30.6},
-            "cross_model_transfer": {
-                "Claude_Opus": {"with_skills": 71.1, "no_skill": 30.6},
-            },
-            "notes": ["trend only", "absolute values may differ"],
-        }
-    }
+def test_cp_3_4_4_empty_blocks_do_not_render_section(workspace):
+    """块为空 ⇒ 结果节整节不渲染（不印空标题），报告其余部分照常。"""
+    state = _state(workspace, _exec_result(conclusion=_conclusion(result_blocks=[])))
     md = _render(state)
-    # 逐键行标签（点级联降维）
-    assert "main_comparison.EvoSkills" in md
-    assert "main_comparison.No-Skill_Baseline" in md
-    assert "cross_model_transfer.Claude_Opus.with_skills" in md
-    # 标量列表内联（不整塞 repr）
-    assert "trend only, absolute values may differ" in md
-    # 无巨型 dict 字符串（旧渲染反例：fixtures/regression_2604_01687/report.md L24-26）
-    assert "{'" not in md and '{"' not in md
-
-
-def test_cp_3_4_4_nested_repro_metrics_flattened(workspace):
-    """复现侧嵌套 metrics 同样降维（防御：<METRICS> 恰好带嵌套结构）。"""
-    state = _state(
-        workspace,
-        _exec_result(metrics={"ablation": {"full": 0.71, "wo_evolution": 0.49}}),
-    )
-    md = _render(state)
-    assert "ablation.full" in md
-    assert "ablation.wo_evolution" in md
-    assert "{'" not in md and '{"' not in md
+    assert "## 复现结果（由执行环节汇报）" not in md
+    assert "## 复现结论" in md
 
 
 def test_cp_3_4_4_env_key_packages_rendered(workspace):
@@ -486,18 +496,16 @@ def test_cp_3_4_5_legacy_dict_expected_and_7key_exec_result(workspace):
     md = _render(state)
     # 不崩且有效
     assert md.strip()
-    # 回验节：旧 dict 逐键"未验证"（锚定节标题切分，避免命中结论卡片中的提及）
+    # 回验节：旧 dict 逐键「无法核实」并附旧版本说明（锚定节标题切分）
     assert "## 计划目标回验" in md
     section = md.split("## 计划目标回验")[1].split("\n## ")[0]
-    assert section.count("⚠️ 未验证") == 2
+    assert section.count("⚠️ 无法核实") == 2
+    assert section.count("本次结论来自旧版本记录，未做逐条核实") == 2
     assert "accuracy = 0.9" in md and "f1 = 0.88" in md
-    # 对比表：无 expected 列，baseline vs 复现值仍在
-    assert "计划 expected" not in md
-    assert "0.91" in md and "0.893" in md
     # 对账节：旧快照无对账数据 → 整节省略（防御，R-6）
     assert "步骤对账" not in md
-    # 措辞：metrics_groups 缺失 → 回验非全符合 → engineering
-    assert "代码跑通（工程复现），论文实验结论未验证" in md
+    # 档位：旧快照（无 conclusion）⇒ **不臆造档位**
+    assert "本次报告未包含结论档位" in md
     assert "复现成功" not in md
 
 
@@ -516,11 +524,11 @@ def test_cp_3_4_5_degraded_renders_goal_and_reconciliation(workspace):
     }
     state = _state(
         workspace,
-        _exec_result(success=False, step_reconciliation=recon, metrics={}),
+        _exec_result(level="仅代码跑通", success=False, step_reconciliation=recon),
     )
     md = _render(state)
     assert _determine_report_form(state) == "degraded"
-    assert "未成功复现" in md
+    assert "**仅代码跑通**" in md
     assert "计划目标回验" in md
     assert "步骤对账" in md and "已完成 1/3 步" in md
     assert "训练模型" in md and "运行评测" in md

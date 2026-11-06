@@ -74,16 +74,14 @@ def _plan(scale_reduced: Any = _ABSENT, local_fit_note: Any = _ABSENT) -> Dict[s
     return plan
 
 
-def _exec_result() -> Dict[str, Any]:
-    """全干净、success=True 的执行结果——**不带任何既有标注来源**。
+def _exec_result(level: str = "部分复现", **overrides: Any) -> Dict[str, Any]:
+    """干净 ExecutionResult，含执行环节落盘的 `conclusion`（S8 批次 3 起必需）。
 
-    这样 `_assemble_conclusion` 只剩 `scale_reduced` 一条可能的标注来源，
-    "结论没到 science" 就只能归因于它（否则本条会被 simulation / 凭证降级
-    等既有标注顺带带过，退化成假绿）。
+    这样 `_assemble_conclusion` 只剩 `scale_reduced` 一条可能的**标注**来源；
+    档位本身由这里的 `conclusion.level` 给出、报告侧不参与判定。
     """
-    return {
+    result: Dict[str, Any] = {
         "success": True,
-        "metrics": {"pass_rate": 0.66},
         "logs": "",
         "errors": [],
         "artifacts": [],
@@ -95,9 +93,17 @@ def _exec_result() -> Dict[str, Any]:
             "attribution_unavailable": False,
         },
         "budget_truncated": False,
-        "metrics_groups": {"main": {"pass_rate": 0.9}, "baseline": {"pass_rate": 0.1}},
         "degraded_credentials": [],
+        "conclusion": overrides.pop("conclusion", {
+            "level": level,
+            "goal_checks": [{"description": "主实验优于基线",
+                             "verdict": "印证上了", "evidence_ids": []}],
+            "evidence_ledger": [],
+            "result_blocks": [],
+        }),
     }
+    result.update(overrides)
+    return result
 
 
 def _state(plan: Dict[str, Any]) -> Dict[str, Any]:
@@ -158,40 +164,35 @@ def _three_chain_outputs(plan: Dict[str, Any]) -> Dict[str, str]:
 # =========================================================================== #
 # CP-5.12-4：AC-S7-38 缩规模强制降档（**命门收口复现**）
 # =========================================================================== #
-def test_cp_5_12_4_ac_s7_38_scale_reduced_forbids_science_conclusion(_frozen_now) -> None:
-    """**AC-S7-38 命门**：缩规模标记为真 → 结论档位**不得为科学复现**。
+def test_cp_5_12_4_ac_s7_38_scale_reduced_never_judged_in_reporting(_frozen_now) -> None:
+    """**AC-S7-38 在报告侧的新形态**：缩规模只产标注，**档位一个字节都不碰**。
 
-    ⚠ 验红对象（dev-plan CP-5.9-2 / CP-5.12-4）
-    ==========================================
-    去掉 `reporting._assemble_conclusion` 里的 `annotations.append("scale_reduced")`
-    映射 → **本断言必须变红**。验红已由 T-5-9 实跑执行（13 failed，报错直读），
-    本条是收口复现，使该映射此后被误删时全量回归当场打红。
+    ⚠ 口径变更（读懂再看断言）：S7-08 时"缩规模 ⇒ 强制降档"由报告侧
+    （`annotations and not annotations` 通道）执行；S8 起档位改由**执行环节**判
+    （`_decide_conclusion` 的四条封顶），报告侧只取不判（AC-S8-06③）。
+    ⇒ 本条现在守两件事，且两件都比"报告侧自己降档"更根本：
 
-    本用例刻意用"全干净 + goal_checks 全符合"的执行结果——即**具备 science 资格**、
-    只差 `scale_reduced` 这一条标注。故"没到 science"只能归因于缩规模标记，
-    不会被别的既有标注顺带带过（那是本条最现实的假绿形态）。
+        ① 第 4 条标注**仍然点燃**（删掉 `annotations.append("scale_reduced")`
+           这条断言照样变红 —— 验红对象没跑掉）；
+        ② 报告侧返回的 `level` **逐字等于**执行环节落盘的那一档：
+           既不抬（抬 = 造假），也不在这里压（压 = 第二套口径）。
+
+    "缩规模不得报高档"的**执行侧**守门不在本文件射程内（见 `docs/TODO.md` B 区
+    「四档封顶零回归守门」）。
     """
-    baseline_conclusion = reporting_mod._assemble_conclusion(
-        _state(_plan()), _exec_result(), None
-    )
-    assert baseline_conclusion["level"] == "science", (
-        "前提自证：不带缩规模标记时这份执行结果**确实够得上**科学复现——"
-        "前提不成立的话，下面那条'没到 science'什么都证不了"
-    )
-    assert baseline_conclusion["annotations"] == [], "前提自证：基线零标注"
+    # 基线：不带标记 ⇒ 零标注、档位原样
+    baseline = reporting_mod._assemble_conclusion(_state(_plan()), _exec_result(), None)
+    assert baseline["annotations"] == [], "前提自证：基线零标注"
+    assert baseline["level"] == _exec_result()["conclusion"]["level"], "报告侧不得改档位"
 
-    state = _state(_plan(scale_reduced=True, local_fit_note="显存不够，换了更小的模型。"))
-    conclusion = reporting_mod._assemble_conclusion(state, state["execution_result"], None)
-
-    assert "scale_reduced" in conclusion["annotations"], (
-        "缩规模标记为真时必须产出 scale_reduced 标注——这正是强制降档的唯一通道"
-        "（reporting.py 的 `and not annotations`）"
+    scaled_state = _state(_plan(scale_reduced=True))
+    scaled = reporting_mod._assemble_conclusion(
+        scaled_state, scaled_state["execution_result"], None
     )
-    assert conclusion["level"] != "science", (
-        "AC-S7-38 命门失守：计划自报已按本机缩过规模，结论却仍评为科学复现"
-    )
-    assert conclusion["level"] == "engineering", (
-        f"缩规模应降到工程复现档，实得 {conclusion['level']}"
+    assert "scale_reduced" in scaled["annotations"], "第 4 条标注必须点燃"
+    assert scaled["level"] == scaled_state["execution_result"]["conclusion"]["level"], (
+        f"报告侧篡改了档位：执行环节给 "
+        f"{scaled_state['execution_result']['conclusion']['level']!r}，报告侧给 {scaled['level']!r}"
     )
 
 
@@ -287,7 +288,9 @@ def test_cp_5_12_6_falsy_annotation_is_absent_not_merely_invisible(_frozen_now) 
         plan = _plan() if falsy == _ABSENT else _plan(scale_reduced=falsy)
         conclusion = reporting_mod._assemble_conclusion(_state(plan), _exec_result(), None)
         assert "scale_reduced" not in conclusion["annotations"], falsy
-        assert conclusion["level"] == "science", (
+        # 〔S8 批次 3 换发〕档位不再由报告侧推 ⇒ 断言"与执行环节给的那一档逐字相同"
+        # （等价于原来的"没被静默降档"，但不再假设那一档必须叫 science）。
+        assert conclusion["level"] == _exec_result()["conclusion"]["level"], (
             f"scale_reduced={falsy!r} 时结论被静默降档 —— 假时零扰动破了"
         )
 

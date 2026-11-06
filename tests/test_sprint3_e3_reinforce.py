@@ -185,9 +185,12 @@ def test_card_form_matches_report_body_form(form):
 
     card_form = mod._determine_report_form(state)
     body = rep._render_report(state, rep._determine_report_form(state))
-    m = re.search(r"报告形态: `(\w+)`", body)
+    # 〔S8 批次 3 换发〕头部不再印内部键（`full_success` 这类），改印中文结构描述 ⇒
+    # 断言改成"反查这张结构描述属于哪一形态"，交叉验证的语义一字未变。
+    label_to_form = {v: k for k, v in rep._REPORT_FORM_STRUCTURE.items()}
+    m = re.search(r"报告形态：(.+)", body)
     assert m, "reporting 报告正文应在头部声明报告形态"
-    body_form = m.group(1)
+    body_form = label_to_form.get(m.group(1).strip())
 
     assert card_form == body_form == form, (
         f"页面卡片形态({card_form}) 与报告正文形态({body_form}) 不一致 → 两份矛盾结论"
@@ -201,13 +204,18 @@ _HARD_JUDGEMENT_WORDS = ["达标", "不达标", "未达标"]
 
 
 def test_metric_table_has_no_hard_judgement_column_or_cell():
-    """指标对比表 DataFrame 的列名与单元格绝无「达标/不达标/未达标」结论字样。"""
+    """〔S8 批次 3 换发〕结果块行字典的列名与单元格绝无「达标/不达标/未达标」结论字样。
+
+    旧断言取 `_metric_comparison_rows(state)`（已删）；新模型下列名**来自 agent 汇报的
+    块**，故直接构造一块含"像判定"的字样都可能出现的列，断言渲染侧把它们原样透传、
+    **不额外产生**任何判定列/判定词。
+    """
     mod = _report_mod()
-    state = _state_for_form("full_success", report_path="/tmp/x.md")
-    state["paper_analysis"] = {"baseline_results": {"acc": 0.91}}
-    state["reproduction_plan"] = {"expected_results": {"acc": 0.92}, "deliverables": ["d"]}
-    rows = mod._metric_comparison_rows(state)
-    assert rows, "应有可对比指标"
+    block = {"title": "主要指标", "note": "",
+             "columns": ["方法", "准确率"], "rows": [["ours", "0.91"]],
+             "evidence_ids": [], "caveats": []}
+    rows = mod._block_rows(block)
+    assert rows, "应有可渲染的行"
     serialized = "".join(str(k) for r in rows for k in r.keys())
     serialized += "".join(str(v) for r in rows for v in r.values())
     for w in _HARD_JUDGEMENT_WORDS:
@@ -236,104 +244,95 @@ def test_render_no_hard_judgement_except_negation(form, tmp_path):
     text = _collect_text(at)
     assert "不达标" not in text
     assert "未达标" not in text
-    # 「达标」若出现，必须只在否定声明上下文（如「不做任何硬性达标结论」），
-    # 即「达标」前应紧邻否定词「不做」/「不」。
-    idx = 0
-    while True:
-        idx = text.find("达标", idx)
-        if idx == -1:
-            break
-        ctx = text[max(0, idx - 8):idx + 2]
-        assert ("不做" in ctx) or ("不" in ctx), (
-            f"「达标」出现在非否定上下文，疑似逐项硬判定：...{ctx}..."
-        )
-        idx += 2
+    # 〔S8 批次 3 收紧〕用户文本里**一律不出现"达标"**：三档措辞统一为"成功标准"
+    # （与 PRD 同名），因此这条守卫从"必须在否定句里"收紧为"零出现"。
+    assert "达标" not in text
 
 
 # =========================================================================== #
 # 4. 指标对比表：三方并集 / 无 baseline / 缺值 / 脏数据 / degraded 也展示
 # =========================================================================== #
-def test_metric_rows_union_three_sources_with_gaps():
-    """两方指标名并集：repro 有 a+b、baseline 仅 a → 行为 {a,b}，缺值 None。
+def test_metric_rows_come_from_result_blocks_only():
+    """〔S8 批次 3 换发〕结果页的行**只来自执行环节汇报的结果块**。
 
-    sp5 T-S5-3-5 适配（AC-S5-09 口径差同步）：对比表删"计划 expected"列（S5-05
-    计划预期定性化，报告正文 _comparison_table 已同步删列），并集从三方降为两方
-    （repro ∪ baseline）；expected_results 保留在 fixture 里以断言其不再进表。
+    旧断言守的是"行取 baseline ∪ expected ∪ 复现三方并集"；三方里有两个键（`metrics`）
+    与整张三列表都已删除（`T-S8-2-8` / `T-S8-3-2`），`ui/` 现在对那两个键**零命中**
+    ⇒ 换成守更根本的一条：**没有块就没有行**，且行不含任何"计划 expected"列。
     """
     mod = _report_mod()
     state = {
-        "execution_result": {"metrics": {"a": 0.1, "b": 0.2}},
+        "execution_result": {"conclusion": {"level": "部分复现", "goal_checks": [],
+                                            "result_blocks": [
+                                                {"title": "主表", "note": "", "columns": ["a", "b"],
+                                                 "rows": [["0.1", "0.2"]], "evidence_ids": [],
+                                                 "caveats": []},
+                                            ]}},
         "paper_analysis": {"baseline_results": {"a": 0.11}},
         "reproduction_plan": {"expected_results": {"b": 0.22}},
     }
-    rows = mod._metric_comparison_rows(state)
-    names = {r["指标 (Metric)"] for r in rows}
-    assert names == {"a", "b"}
-    row_a = next(r for r in rows if r["指标 (Metric)"] == "a")
-    row_b = next(r for r in rows if r["指标 (Metric)"] == "b")
-    assert row_a["论文 baseline"] == 0.11
-    assert row_b["论文 baseline"] is None and row_b["本次复现值"] == 0.2
-    # AC-S5-09：删"计划 expected"列——任何行都不得再出现该列。
+    conclusion = mod._assemble_conclusion(state, state["execution_result"], None)
+    blocks = mod._result_blocks(conclusion)
+    rows = mod._block_rows(blocks[0])
+    assert [list(r.keys()) for r in rows] == [["a", "b"]]
+    assert rows[0]["a"] == "0.1"
     for r in rows:
         assert "计划 expected" not in r
 
 
-def test_metric_rows_no_baseline_only_expected_and_repro():
-    """无 baseline，仅复现（expected 不进表）→ 仍构造行，baseline 列 None。
-
-    sp5 T-S5-3-5 适配（AC-S5-09）：删"计划 expected"列，expected_results 保留在
-    fixture 里以断言其不再进表。
-    """
+def test_metric_rows_empty_without_result_blocks():
+    """无 `result_blocks` ⇒ 无行（页面向用户显示空态文案，而不是"无可对比指标"）。"""
     mod = _report_mod()
-    state = {"execution_result": {"metrics": {"acc": 0.9}},
-             "reproduction_plan": {"expected_results": {"acc": 0.91}}}
-    rows = mod._metric_comparison_rows(state)
-    assert len(rows) == 1
-    assert rows[0]["论文 baseline"] is None
-    assert rows[0]["本次复现值"] == 0.9
-    assert "计划 expected" not in rows[0]
+    for state in (
+        {},
+        {"execution_result": None},
+        {"execution_result": {"conclusion": {"level": "失败", "goal_checks": [],
+                                             "result_blocks": []}}},
+    ):
+        conclusion = mod._assemble_conclusion(state, state.get("execution_result"), None)
+        assert mod._result_blocks(conclusion) == []
 
 
-def test_metric_rows_dirty_sources_defensive():
-    """脏数据：baseline 非 dict（字符串）/ expected None → 不抛，baseline 列 None。
-
-    sp5 T-S5-3-5 适配（AC-S5-09）：删"计划 expected"列，脏 expected 不再参与构表。
-    """
+def test_metric_rows_dirty_conclusion_defensive():
+    """脏数据（结果块非 list / 元素非 dict / 缺列名）⇒ 不抛，逐类安全降级。"""
     mod = _report_mod()
-    state = {
-        "execution_result": {"metrics": {"acc": 0.9}},
-        "paper_analysis": {"baseline_results": "garbage"},
-        "reproduction_plan": {"expected_results": None},
-    }
-    rows = mod._metric_comparison_rows(state)
-    assert len(rows) == 1
-    assert rows[0]["论文 baseline"] is None
-    assert rows[0]["本次复现值"] == 0.9
-    assert "计划 expected" not in rows[0]
+    assert mod._result_blocks({"result_blocks": "garbage"}) == []
+    assert mod._result_blocks({"result_blocks": [1, "x", None]}) == []
+    assert mod._block_rows({"columns": "garbage", "rows": [["x"]]}) == []
+    assert mod._block_rows({"columns": ["c"], "rows": "garbage"}) == []
 
 
 def test_metric_rows_none_state_returns_empty():
     """state 为 None / execution_result 非 dict → 空列表，不抛。"""
     mod = _report_mod()
-    assert mod._metric_comparison_rows(None) == []
-    assert mod._metric_comparison_rows({"execution_result": "x"}) == []
+    conclusion = mod._assemble_conclusion({}, None, None)
+    assert mod._result_blocks(conclusion) == []
+    assert mod._result_blocks(mod._assemble_conclusion({"execution_result": "x"}, "x", None)) == []
 
 
-def test_degraded_form_also_renders_metric_table_with_dash_for_gaps(tmp_path):
-    """degraded 形态也展示指标对比表（开发只验了 full_success），缺值渲染「—」。"""
+def test_degraded_form_also_renders_result_blocks(tmp_path):
+    """〔S8 批次 3 换发〕degraded 形态**同样**展示结果节：块是结果的唯一载体。
+
+    旧断言守"degraded 也展示指标对比表（缺值渲染 —）"；对比表已删，但"degraded 不能
+    没有结果"这条**必须继续守**（架构 §5.8：仅代码跑通那一档最需要看到块）。
+    """
     report = tmp_path / "report.md"
     report.write_text("# 报告\nfail", encoding="utf-8")
     state = _state_for_form("degraded", report_path=str(report))
-    # baseline 有 acc，复现缺 acc 但有 f1（制造缺值），expected 空。
-    state["execution_result"]["metrics"] = {"f1": 0.5}
-    state["paper_analysis"] = {"baseline_results": {"acc": 0.9}}
+    state["execution_result"]["conclusion"] = {
+        "level": "仅代码跑通",
+        "goal_checks": [],
+        "evidence_ledger": [],
+        "result_blocks": [
+            {"title": "主要指标", "note": "", "columns": ["方法", "f1"],
+             "rows": [["ours", "0.5"]], "evidence_ids": [], "caveats": []},
+        ],
+    }
     at = _run(_make_controller_mock(state))
     assert not at.exception, at.exception
     text = _collect_text(at)
-    assert "指标对比" in text, "degraded 形态也应展示指标对比表"
-    assert "acc" in text and "f1" in text
-    # 缺值占位「—」（acc 缺复现值；f1 缺 baseline）。
-    assert "—" in text
+    assert "复现结果" in text, "degraded 形态也应展示结果节"
+    assert "主要指标" in text
+    assert "ours" in text and "0.5" in text
 
 
 # =========================================================================== #

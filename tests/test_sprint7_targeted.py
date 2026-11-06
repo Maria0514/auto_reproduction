@@ -389,8 +389,10 @@ def _install_agent_harness(monkeypatch) -> Dict[str, Any]:
 
     _real_ctx = execution_module._build_execution_agent_context
 
-    def spy_ctx(state, work_dir, plan):
-        ctx = _real_ctx(state, work_dir, plan)
+    def spy_ctx(state, work_dir, plan, code_audit=None):
+        # 〔S8 批次 3，T-S8-3-7〕`_build_execution_agent_context` 多了第 4 个形参
+        # （审计发现，默认 None）⇒ 探针必须跟着收，否则节点内调用当场 TypeError。
+        ctx = _real_ctx(state, work_dir, plan, code_audit)
         captured["context"] = ctx
         return ctx
 
