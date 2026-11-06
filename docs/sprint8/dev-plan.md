@@ -2396,15 +2396,49 @@ graph TD
 6. **`reporting()` 的 `audit_code_dir` 调用点、次数、返回契约一字不动**（架构 §5.6(B) 首行 / CP-C2-5 红线）。
 
 **自测检查点**：
-- [ ] **CP-3.3-1** 改名完成；**全仓 `_determine_conclusion` 零残留**（含 `ui/` 与 `tests/`；`ui/term_map.py` 的注释提及需一并订正）
-- [ ] **CP-3.3-2** ★★**P-S8-4 上半**：`ui/pages/result_report.py` **可正常 import**（`importlib.import_module("ui.pages.result_report")` 不抛）
-- [ ] **CP-3.3-3** ★★**P-S8-4 下半**：`_conclusion_card_key` 在四档下**不静默降级**——「复现成功」与「部分复现」**分别命中不同的卡片 key**，不会双双落到同一张卡
-- [ ] **CP-3.3-4** ★**AC-S8-06③ 负向静态断言**：`_assemble_conclusion` 函数体内**无任何 `level = ...` 的条件赋值**（`ast` 扫赋值语句）
-- [ ] **CP-3.3-5** `level` / `goal_checks` 从 `execution_result.conclusion` **`.get()` 防御读**；旧快照（`conclusion` 缺失）→ 走旧快照兼容分支，**不崩**
-- [ ] **CP-3.3-6** ★审计析取项已删：`simulation` 标注**只由 `simulation_notice` 触发**（构造"审计命中 + 无 simulation_notice" → **无 simulation 标注**）
-- [ ] **CP-3.3-7** 返回结构 `{level, annotations, goal_checks}` 与改前**逐键相同**；三个渲染函数**签名与入参契约零改动**（与 CP-3.1-4 落档对照）
-- [ ] **CP-3.3-8** `_determine_report_form` **逐字节未改**；`audit_code_dir` 调用点 / 次数 / 三键返回契约**逐字节未改**
-- [ ] **CP-3.3-9 逐条验红**：①在 `_assemble_conclusion` 里加一句 `level = ...` 条件赋值 → CP-3.3-4 必红；②把 `result_report.py` 的 import 改回旧名 → CP-3.3-2 必红；③保留 `level == "science"` 分卡 → CP-3.3-3 必红
+- [x] **CP-3.3-1** 改名完成；**全仓 `_determine_conclusion` 零残留**（含 `ui/` 与 `tests/`；`ui/term_map.py` 的注释提及需一并订正）
+- [x] **CP-3.3-2** ★★**P-S8-4 上半**：`ui/pages/result_report.py` **可正常 import**（`importlib.import_module("ui.pages.result_report")` 不抛）
+- [x] **CP-3.3-3** ★★**P-S8-4 下半**：`_conclusion_card_key` 在四档下**不静默降级**——「复现成功」与「部分复现」**分别命中不同的卡片 key**，不会双双落到同一张卡
+- [x] **CP-3.3-4** ★**AC-S8-06③ 负向静态断言**：`_assemble_conclusion` 函数体内**无任何 `level = ...` 的条件赋值**（`ast` 扫赋值语句）
+- [x] **CP-3.3-5** `level` / `goal_checks` 从 `execution_result.conclusion` **`.get()` 防御读**；旧快照（`conclusion` 缺失）→ 走旧快照兼容分支，**不崩**
+- [x] **CP-3.3-6** ★审计析取项已删：`simulation` 标注**只由 `simulation_notice` 触发**（构造"审计命中 + 无 simulation_notice" → **无 simulation 标注**）
+- [x] **CP-3.3-7** 返回结构 `{level, annotations, goal_checks}` 与改前**逐键相同**；三个渲染函数**签名与入参契约零改动**（与 CP-3.1-4 落档对照）
+- [x] **CP-3.3-8** `_determine_report_form` **逐字节未改**；`audit_code_dir` 调用点 / 次数 / 三键返回契约**逐字节未改**
+- [x] **CP-3.3-9 逐条验红**：①在 `_assemble_conclusion` 里加一句 `level = ...` 条件赋值 → CP-3.3-4 必红；②把 `result_report.py` 的 import 改回旧名 → CP-3.3-2 必红；③保留 `level == "science"` 分卡 → CP-3.3-3 必红
+
+> ### ✅ 交付记录（2026-11-06）
+>
+> **做了什么**（10 个文件，`+139 / −124`）
+> 1. **`_determine_conclusion` → `_assemble_conclusion`**，函数体重写为**只取不判**：`level` / `goal_checks` 取自 `execution_result.conclusion`（`.get()` 防御读、**原样透传**，不重判、不改 `verdict`、不补 `evidence_ids`），四条标注照旧自己算，返回三键结构**逐字未变**。
+> 2. **判定段整体删除**（原 `if not success: level = "none" / elif … "science" / else "engineering"` 三段）。
+> 3. **审计析取项删除**：`if has_notice or bool(audit_hits)` ⇒ `if has_notice`，`simulation` 恢复"只由 `simulation_notice` 触发"。`audit` 形参**保留但不再使用**（不动调用方签名）。
+> 4. 🔴 **两个实现细节值得留痕**（都是"让门有牙"的写法，不是洁癖）：
+>    - **不给局部变量取名 `level`**（原先写 `level = raw_level if … else ""`）⇒ 否则 `CP-3.3-4` 的 `ast` 扫描会把一条**无条件的取值归一化**也当成"判定赋值"，**门当场变钝**（本条由验红①实测撞出：第一版真的红了）。现在直接写在 `return` 里，函数体内 `level` 标识符零赋值。
+>    - **`ui/pages/result_report.py` 里另立 `_LEVEL_SUCCESS` / `_LEVEL_PARTIAL` 两个本地常量**（不 import `core.nodes.execution` —— 那是带 LLM 的重模块，会破 `reporting`/页面 的纯度与启动开销）。
+> 5. **`_conclusion_card_key` 四档分卡**：`复现成功 → full_success_science`、`部分复现 → full_success_engineering`、**档位缺失/旧快照 → engineering 卡**（保守：宁可少说，不冒充分）。卡片**文案**换发仍留 `T-S8-3-9`。
+> 6. **`_render_full_success` 的档位分支字面量**：`level == "science"` → `level == "复现成功"`（否则四档下该分支恒不成立 ⇒ 深度成功也被写成"代码跑通"）。**完整四档文案换发在 `T-S8-3-8`**，本处只做"不把深成功说低"。
+> 7. **52 处引用机械改名**（8 个文件：`ui/term_map.py:27` + 7 个测试文件），**只改名、不动断言** —— 断言语义的同步仍归 `T-S8-3-10`。
+>
+> **验证（14 项正向 + 3 项验红，全绿）**
+> - `CP-3.3-1` 全仓 `_determine_conclusion` **零命中**（含 `ui/`、`tests/`、`app.py`、`scripts/`）。
+> - `CP-3.3-2` 结果页 `importlib.import_module` 成功；导入的两个名字在 `reporting` 里都真实存在。
+> - `CP-3.3-3` 两档**分到不同 card key**；验红③把分卡逻辑退回 `level == "science"` 的旧形态 ⇒ 两档立刻同卡（`('full_success_engineering','full_success_engineering')`）。
+> - `CP-3.3-4` `ast` 扫 `_assemble_conclusion`：`level` 赋值 **0 处**；验红①塞一句 `level = "失败"` ⇒ 当场红（行号 251）。
+> - `CP-3.3-5` 旧快照（无 `conclusion`）⇒ `level == ""`、`goal_checks` 走旧快照路径（1 条「无法核实」）、**不崩**；新快照原样透传（`部分复现` + `没印证上` 逐字保留）。
+> - `CP-3.3-6` "审计命中 + 无 notice" ⇒ annotations **不含** `simulation`；有 notice 时仍含。
+> - `CP-3.3-7` 三键齐、三个渲染函数签名逐字未变（与 `CP-3.1-4` 落档逐字对照）。
+> - `CP-3.3-8` `_determine_report_form` 与 `HEAD` 版**逐字节相同**（`ast.get_source_segment` 比对）；`audit_code_dir` 调用点 **1 处（改前改后都是 1）**。
+>
+> **回归红面**：门控口径全量 **52 failed / 2610 passed / 31 skipped / 80 deselected / 7 xfailed**（3:05）⇒ 比 `T-S8-3-2` 后多 12 条，**逐条 attributable**：
+>
+> | 新增族 | 条数 | 成因 | 承接 |
+> |---|---|---|---|
+> | `test_sprint5_t33_conclusion.py` 的 `CP-3.3-1/2/3` 段 | 19（累计） | 断言"两级结论由 success+annotations+trend 推出"，**判定段已删** | `T-S8-3-10` 重写断言 |
+> | `test_sprint5_t52_regression_targets.py` | +1（共 2） | `ac05` 断言"审计命中 → 报告里出现 simulation 声明"——**裁定 2 正好把它反过来** | `T-S8-3-4`（独立成节）+ `T-S8-3-10` |
+> | `test_sprint7_s711_completion.py::test_da_8_…` | +1 | 断言 `level == "none"`（旧三档字面量），现旧快照 `level == ""` | `T-S8-3-10` |
+> | 其余（t34 / t35 / t52-ac07 / s708 ×9 / c2 ×5） | 31 | 与 `T-S8-3-2` 记录的同一批（措辞/对比表/scale_reduced 降档） | `T-S8-3-6` / `3-6b` / `3-8` / `3-10` |
+>
+> **mypy**：仍**只有** `core/graph.py:189 call-overload` 那 1 条既有红（`P-S8-69`），**本任务新增 0 条**。
 
 ### 任务 T-S8-3-4：`_render_audit_findings` 独立成节（S8-09，裁定 2 的落地形态）
 

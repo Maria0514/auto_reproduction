@@ -33,7 +33,7 @@ from core.state import ExecutionMode
 # core/nodes/__init__.py 显式 export 同名 callable 会遮蔽子模块（sp1 已知坑 #6），
 # 必须 importlib 取模块对象。
 reporting_module = importlib.import_module("core.nodes.reporting")
-_determine_conclusion = reporting_module._determine_conclusion
+_assemble_conclusion = reporting_module._assemble_conclusion
 _render_annotation_notices = reporting_module._render_annotation_notices
 _render_report = reporting_module._render_report
 _SCALE_REDUCED_DECLARATION = reporting_module._SCALE_REDUCED_DECLARATION
@@ -146,7 +146,7 @@ def _state(
 def test_cp_5_9_1_scale_reduced_appended_as_fourth_annotation():
     """`scale_reduced=True` → annotations 恰含该值，且既有三条一条不多（干净 exec）。"""
     state = _state(plan=_plan(scale_reduced=True))
-    out = _determine_conclusion(state, state["execution_result"], None)
+    out = _assemble_conclusion(state, state["execution_result"], None)
     assert out["annotations"] == ["scale_reduced"]
 
 
@@ -161,7 +161,7 @@ def test_cp_5_9_1_scale_reduced_is_last_and_existing_three_order_intact():
         exec_result=exec_result,
         simulation_notice="部分数据加载为占位实现",
     )
-    out = _determine_conclusion(state, exec_result, None)
+    out = _assemble_conclusion(state, exec_result, None)
     assert out["annotations"] == [
         "simulation",
         "credential_degraded",
@@ -185,7 +185,7 @@ def test_cp_5_9_1_scale_reduced_forbids_science_level():
     ``annotations.append("scale_reduced")`` 后本条必须变红（dev-plan CP-5.9-2）。
     """
     state = _state(plan=_plan(scale_reduced=True))
-    out = _determine_conclusion(state, state["execution_result"], None)
+    out = _assemble_conclusion(state, state["execution_result"], None)
 
     # 前提自证：goal_checks 非空且全"符合"，success=True —— 即"若无第 4 条标注就该是
     # science"。这两行让本用例在断言变红时能一眼区分"前提坏了"还是"映射被删了"。
@@ -201,7 +201,7 @@ def test_cp_5_9_1_scale_reduced_forbids_science_level():
 def test_cp_5_9_1_baseline_without_scale_reduced_still_reaches_science():
     """对照组（证明上一条的降档确实来自第 4 条标注）：同样的 state 不带该键 → science。"""
     state = _state(plan=_plan())
-    out = _determine_conclusion(state, state["execution_result"], None)
+    out = _assemble_conclusion(state, state["execution_result"], None)
     assert out["annotations"] == []
     assert out["level"] == "science"
 
@@ -210,7 +210,7 @@ def test_cp_5_9_1_baseline_without_scale_reduced_still_reaches_science():
 def test_cp_5_9_1_falsy_variants_do_not_annotate(value: Any):
     """缺键 / False / 字符串 `"false"` 三形态均**不**点火（`is True` 而非真值判断）。"""
     state = _state(plan=_plan(scale_reduced=value))
-    out = _determine_conclusion(state, state["execution_result"], None)
+    out = _assemble_conclusion(state, state["execution_result"], None)
     assert out["annotations"] == []
     assert out["level"] == "science"
 
@@ -220,7 +220,7 @@ def test_cp_5_9_1_defensive_read_on_missing_or_malformed_plan():
     for bad_plan in (None, "not-a-dict", 42, []):
         state = _state()
         state["reproduction_plan"] = bad_plan
-        out = _determine_conclusion(state, state["execution_result"], None)
+        out = _assemble_conclusion(state, state["execution_result"], None)
         assert "scale_reduced" not in out["annotations"]
 
 
@@ -268,7 +268,7 @@ def test_cp_5_9_3_local_fit_note_rendered_verbatim_when_present():
     """`local_fit_note` 非空 → 原样附上（逐行引用，不改写不截断）。"""
     note = "这台机器只有 1 张显卡、显存 24GB。\n论文用 8 卡训练，本次改成单卡 + 数据取十分之一。"
     state = _state(plan=_plan(scale_reduced=True, local_fit_note=note))
-    conclusion = _determine_conclusion(state, state["execution_result"], None)
+    conclusion = _assemble_conclusion(state, state["execution_result"], None)
     lines = _render_annotation_notices(state, conclusion, None)
     text = "\n".join(lines)
     assert _SCALE_REDUCED_NOTE_LEAD in text
@@ -280,7 +280,7 @@ def test_cp_5_9_3_local_fit_note_rendered_verbatim_when_present():
 def test_cp_5_9_3_empty_local_fit_note_omits_lead(note: Any):
     """`local_fit_note` 缺键 / 空 / 纯空白 → 不渲染引出语（不留空引用块）。"""
     state = _state(plan=_plan(scale_reduced=True, local_fit_note=note))
-    conclusion = _determine_conclusion(state, state["execution_result"], None)
+    conclusion = _assemble_conclusion(state, state["execution_result"], None)
     text = "\n".join(_render_annotation_notices(state, conclusion, None))
     assert _SCALE_HEADING in text
     assert _SCALE_REDUCED_NOTE_LEAD not in text
@@ -296,7 +296,7 @@ def test_cp_5_9_3_declaration_section_is_last_of_four():
         exec_result=exec_result,
         simulation_notice="部分数据加载为占位实现",
     )
-    conclusion = _determine_conclusion(state, exec_result, None)
+    conclusion = _assemble_conclusion(state, exec_result, None)
     text = "\n".join(_render_annotation_notices(state, conclusion, None))
     order = [
         text.index("### 模拟/未验证内容"),
@@ -340,7 +340,7 @@ def test_cp_5_9_4_falsy_report_byte_identical_to_sp5_baseline(
 def test_cp_5_9_4_falsy_annotation_notices_stay_empty(value: Any):
     """负向：无其它标注时声明块早退返回 `[]`（零扰动的结构性保证）。"""
     state = _state(plan=_plan(scale_reduced=value, local_fit_note="任意说明"))
-    conclusion = _determine_conclusion(state, state["execution_result"], None)
+    conclusion = _assemble_conclusion(state, state["execution_result"], None)
     assert conclusion["annotations"] == []
     assert _render_annotation_notices(state, conclusion, None) == []
 
@@ -384,7 +384,7 @@ def test_cp_5_9_5_term_map_has_new_entry_and_expected_total():
 
 
 def test_cp_5_9_5_ui_conclusion_card_follows_downgrade_without_ui_change():
-    """`ui/pages/result_report.py` 零改动：其卡片判定复用 `_determine_conclusion`，
+    """`ui/pages/result_report.py` 零改动：其卡片判定复用 `_assemble_conclusion`，
     故 `scale_reduced=True` 时 full_success 卡片自动落到"工程复现"档。"""
     result_report = importlib.import_module("ui.pages.result_report")
 
@@ -397,4 +397,4 @@ def test_cp_5_9_5_ui_conclusion_card_follows_downgrade_without_ui_change():
         "full_success_engineering"
     )
     # 该模块确实未被本任务改动：仍是从 reporting 直接 import 同一判定函数。
-    assert result_report._determine_conclusion is _determine_conclusion
+    assert result_report._assemble_conclusion is _assemble_conclusion

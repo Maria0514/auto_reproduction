@@ -646,7 +646,7 @@ def test_gap_attribution_unavailable_judgement_and_report_diverge():
         },
         "budget_truncated": False, "metrics_groups": {}, "degraded_credentials": [],
     }
-    conclusion = reporting_module._determine_conclusion(
+    conclusion = reporting_module._assemble_conclusion(
         {"reproduction_plan": {"execution_steps": []}}, exec_result, None,
     )
     assert conclusion["level"] != "engineering", "判定层：没跑完就不是'代码跑通'"

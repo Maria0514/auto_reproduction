@@ -24,7 +24,7 @@
     - conclusion_level / annotation / audit_rule ← T-S5-3-4 文案定稿清单
       **逐字入表**（AC-S5-07 措辞红线：engineering 禁"复现成功"字样）；
       annotation 第 4 值 ``scale_reduced`` 为 Sprint 7（S7-08）新增，源
-      ``reporting.py::_determine_conclusion``（架构 sp7 §18.1.2）；
+      ``reporting.py::_assemble_conclusion``（架构 sp7 §18.1.2）；
     - user_fix_decision ← execution.py::_route_user_fix_decision 三决策值
       （interrupt#2 resume 契约）。
 

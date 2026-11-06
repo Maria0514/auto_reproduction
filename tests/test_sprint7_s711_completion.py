@@ -737,7 +737,7 @@ def test_da_8_cp_7_7_5_umap_shaped_report_is_not_full_success(tmp_path):
         },
         "budget_truncated": False, "metrics_groups": {}, "degraded_credentials": [],
     }
-    conclusion = reporting_module._determine_conclusion(
+    conclusion = reporting_module._assemble_conclusion(
         {"reproduction_plan": {"execution_steps": []}}, exec_result, None,
     )
     assert conclusion["level"] == "none", "少跑步骤不得再评为'代码跑通'"
@@ -750,7 +750,7 @@ def test_da_8_success_and_conclusion_stay_aligned(monkeypatch):
     runs = [_run(["python", "a.py"], stdout=_METRICS_LINE)]
     _patch_agent(monkeypatch, _agent_out(runs, [(0, ["python", "a.py"], 0)]))
     er = execution(_base_state(steps))["execution_result"]
-    conclusion = reporting_module._determine_conclusion(
+    conclusion = reporting_module._assemble_conclusion(
         {"reproduction_plan": {"execution_steps": steps}}, er, None,
     )
     assert er["success"] is False

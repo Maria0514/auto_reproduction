@@ -77,7 +77,7 @@ def _plan(scale_reduced: Any = _ABSENT, local_fit_note: Any = _ABSENT) -> Dict[s
 def _exec_result() -> Dict[str, Any]:
     """全干净、success=True 的执行结果——**不带任何既有标注来源**。
 
-    这样 `_determine_conclusion` 只剩 `scale_reduced` 一条可能的标注来源，
+    这样 `_assemble_conclusion` 只剩 `scale_reduced` 一条可能的标注来源，
     "结论没到 science" 就只能归因于它（否则本条会被 simulation / 凭证降级
     等既有标注顺带带过，退化成假绿）。
     """
@@ -143,14 +143,14 @@ def _three_chain_outputs(plan: Dict[str, Any]) -> Dict[str, str]:
 
     - coding：`_build_coding_context` → HumanMessage 文本；
     - execution：`_build_execution_agent_context` → HumanMessage 文本；
-    - reporting：`_determine_conclusion` + `_render_report` → 完整 Markdown。
+    - reporting：`_assemble_conclusion` + `_render_report` → 完整 Markdown。
     """
     state = _state(plan)
     coding_text = _render_human_text(coding_mod._build_coding_context(state))
     execution_text = _render_human_text(
         execution_mod._build_execution_agent_context(state, "/tmp/s708/work", plan)
     )
-    conclusion = reporting_mod._determine_conclusion(state, state["execution_result"], None)
+    conclusion = reporting_mod._assemble_conclusion(state, state["execution_result"], None)
     report_text = reporting_mod._render_report(state, "full_success", conclusion, None)
     return {"coding": coding_text, "execution": execution_text, "reporting": report_text}
 
@@ -163,7 +163,7 @@ def test_cp_5_12_4_ac_s7_38_scale_reduced_forbids_science_conclusion(_frozen_now
 
     ⚠ 验红对象（dev-plan CP-5.9-2 / CP-5.12-4）
     ==========================================
-    去掉 `reporting._determine_conclusion` 里的 `annotations.append("scale_reduced")`
+    去掉 `reporting._assemble_conclusion` 里的 `annotations.append("scale_reduced")`
     映射 → **本断言必须变红**。验红已由 T-5-9 实跑执行（13 failed，报错直读），
     本条是收口复现，使该映射此后被误删时全量回归当场打红。
 
@@ -171,7 +171,7 @@ def test_cp_5_12_4_ac_s7_38_scale_reduced_forbids_science_conclusion(_frozen_now
     只差 `scale_reduced` 这一条标注。故"没到 science"只能归因于缩规模标记，
     不会被别的既有标注顺带带过（那是本条最现实的假绿形态）。
     """
-    baseline_conclusion = reporting_mod._determine_conclusion(
+    baseline_conclusion = reporting_mod._assemble_conclusion(
         _state(_plan()), _exec_result(), None
     )
     assert baseline_conclusion["level"] == "science", (
@@ -181,7 +181,7 @@ def test_cp_5_12_4_ac_s7_38_scale_reduced_forbids_science_conclusion(_frozen_now
     assert baseline_conclusion["annotations"] == [], "前提自证：基线零标注"
 
     state = _state(_plan(scale_reduced=True, local_fit_note="显存不够，换了更小的模型。"))
-    conclusion = reporting_mod._determine_conclusion(state, state["execution_result"], None)
+    conclusion = reporting_mod._assemble_conclusion(state, state["execution_result"], None)
 
     assert "scale_reduced" in conclusion["annotations"], (
         "缩规模标记为真时必须产出 scale_reduced 标注——这正是强制降档的唯一通道"
@@ -199,7 +199,7 @@ def test_cp_5_12_4_ac_s7_38_report_carries_visible_chinese_declaration(_frozen_n
     """AC-S7-38 后半：标记为真 → 报告含**显著中文声明** + 计划阶段的适配说明原文。"""
     note = "这台机器只有一张显卡，按论文原始规模跑不下，改用了更小的模型并只取了十分之一数据。"
     state = _state(_plan(scale_reduced=True, local_fit_note=note))
-    conclusion = reporting_mod._determine_conclusion(state, state["execution_result"], None)
+    conclusion = reporting_mod._assemble_conclusion(state, state["execution_result"], None)
     markdown = reporting_mod._render_report(state, "full_success", conclusion, None)
 
     assert "### 缩小规模复现" in markdown
@@ -285,7 +285,7 @@ def test_cp_5_12_6_falsy_annotation_is_absent_not_merely_invisible(_frozen_now) 
     """
     for falsy in _FALSY_FORMS:
         plan = _plan() if falsy == _ABSENT else _plan(scale_reduced=falsy)
-        conclusion = reporting_mod._determine_conclusion(_state(plan), _exec_result(), None)
+        conclusion = reporting_mod._assemble_conclusion(_state(plan), _exec_result(), None)
         assert "scale_reduced" not in conclusion["annotations"], falsy
         assert conclusion["level"] == "science", (
             f"scale_reduced={falsy!r} 时结论被静默降档 —— 假时零扰动破了"
@@ -304,7 +304,7 @@ def test_cp_5_12_6_existing_annotations_order_and_values_unchanged(_frozen_now) 
     result["degraded_credentials"] = [{"purpose_key": "hf_token"}]
     result["budget_truncated"] = True
 
-    annotations: List[str] = reporting_mod._determine_conclusion(state, result, None)["annotations"]
+    annotations: List[str] = reporting_mod._assemble_conclusion(state, result, None)["annotations"]
     assert annotations == [
         "simulation", "credential_degraded", "incomplete_execution", "scale_reduced",
     ], f"标注顺序已变（新条目必须末尾追加）：{annotations}"

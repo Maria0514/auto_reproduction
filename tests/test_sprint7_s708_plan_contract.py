@@ -511,7 +511,7 @@ def _legacy_state() -> Dict[str, Any]:
 def test_cp_5_12_9_legacy_plan_through_reporting_no_keyerror(form: str) -> None:
     """链路 1/4 报告：三形态渲染 + 结论判定，旧 11 键 plan 一律零 KeyError、零缩规模声明。"""
     state = _legacy_state()
-    conclusion = reporting_module._determine_conclusion(state, state["execution_result"], None)
+    conclusion = reporting_module._assemble_conclusion(state, state["execution_result"], None)
     assert "scale_reduced" not in conclusion["annotations"], "缺键 ≡ False，不得平白多出标注"
 
     markdown = reporting_module._render_report(state, form, conclusion, None)

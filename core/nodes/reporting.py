@@ -45,7 +45,7 @@ sp5 渲染改造（T-S5-3-4，S5-04/05/06/10，架构 §7.4/§7.5/§7.6/§7.10�
       禁 ``str()`` 整塞单元格；执行概况节 key_packages 逐包渲染。
 
 sp7 渲染增量（S7-08，T-S7-5-9，架构 sp7 §18.1.2 落点 7/9 + §18.7(6)）：
-    - **第 4 条正交标注 ``scale_reduced``**（``_determine_conclusion`` **末尾追加**）
+    - **第 4 条正交标注 ``scale_reduced``**（``_assemble_conclusion`` **末尾追加**）
       ← ``reproduction_plan.scale_reduced is True``。经既有 ``and not annotations``
       通道**强制不得评为科学复现**（AC-S7-38）；``ui/pages/result_report.py`` 复用
       同一判定函数，结论卡片**零改动**自动跟随降档。
@@ -172,91 +172,91 @@ def _verify_expected_results(
     return checks
 
 
-def _determine_conclusion(
+def _assemble_conclusion(
     state: GlobalState,
     exec_result: Optional[Dict[str, Any]],
     audit: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """两级结论 + 正交标注判定（AC-S5-07/11，架构 §7.4，纯确定性）。
+    """组装报告用的结论三键 —— **只取，不判**（架构 §5.2 / Q-S8-05）。
 
-    返回 ``{"level": "science"|"engineering"|"none", "annotations": List[str],
-    "goal_checks": [{"description", "verdict"}]}``：
-        - ``engineering`` ⇔ ``exec_result.success == True``（B 档语义原封不动）；
-        - ``science`` ⇔ engineering ∧ goal_checks 全"符合"且非空 ∧ annotations 为空；
-        - 其余 ``none``。
-    正交标注来源映射（任一标注 → 禁 science，AC-S5-11 强制降档通道）：
-        - ``simulation`` ← simulation_notice 非空 ∨ 审计 hits 非空
-          （**audit=None = 未审计**，不视为命中，区别于 ``{"clean": True}``）；
-        - ``credential_degraded`` ← exec_result.degraded_credentials 快照非空；
-        - ``incomplete_execution`` ← step_reconciliation 存在未执行步骤 ∨
-          budget_truncated（attribution_unavailable **不触发**——R-2 保守语义下
-          其成立时 unexecuted_steps 已置空，"无法归属 ≠ 未执行"）；
-        - ``scale_reduced`` ← ``reproduction_plan.scale_reduced is True``（S7-08，
-          架构 sp7 §18.1 裁决 7 + §18.1.2 落点 7）。**第 4 条，末尾追加**：既有
-          三条的顺序与取值一字不动 ⇒ 标记为假时全链路零扰动（AC-S7-38）。
-          标注值与 plan 键 1:1 同名，省掉一张映射表。
-    exec_result 新键一律 ``.get()`` 防御读（旧 checkpoint 7 键快照兼容，R-6）。
+    返回 ``{"level": str, "annotations": List[str], "goal_checks": [...]}``，
+    **结构与改前逐字相同**（``_render_report`` / ``_render_goal_checks`` /
+    ``_render_annotation_notices`` 的入参契约零改动，CP-3.3-7）。
+
+    职责**只有三件，一件不多**：
+        1. ``level`` / ``goal_checks`` ← ``state["execution_result"]["conclusion"]``
+           （``.get()`` 防御读；旧快照没有该键 ⇒ 走下面的兼容分支）；
+        2. ``annotations`` ← 既有四条标注逻辑（``simulation`` /
+           ``credential_degraded`` / ``incomplete_execution`` / ``scale_reduced``），
+           **除「审计命中也算 simulation」那半句外一字不动**；
+        3. 组装返回。
+
+    🔴 **本函数内不得出现任何 ``level = ...`` 的条件赋值**（AC-S8-06③，
+    ``ast`` 扫赋值语句即可断言）：档位由执行环节照计划里写明的本篇达标线判出、
+    随 ``execution_result`` 一次落盘；报告环节**再判一次就是第二套口径**。
+
+    🔴 **审计命中不再参与标注**（架构 §5.6(B) 裁定 2）：审计从"降档开关"改为
+    **证据输入**（进 agent 上下文 + 报告独立成节），⇒ ``simulation`` 恢复为
+    "只由 ``simulation_notice`` 触发"的原意。``audit`` 形参**保留但不再使用**，
+    是为不动调用方签名（``_render_report`` / ``reporting`` 两处）。
+
+    **旧快照兼容**（R-6 范式）：``conclusion`` 缺失 / 非 dict ⇒ ``level = ""``
+    （**不猜档位**）、``goal_checks`` 退回 ``_verify_expected_results`` 的
+    旧快照路径（条目一律「无法核实」并附说明）。**不崩、也不假装有结论。**
     """
     result = exec_result if isinstance(exec_result, dict) else {}
-    success = result.get("success") is True
+    conclusion = result.get("conclusion")
+    conclusion = conclusion if isinstance(conclusion, dict) else {}
+
+    # 🔴 档位**只做取值归一化，不做任何判断**：取不到就是空串（不猜、不补默认档）。
+    # ⚠ 刻意不给它一个叫 `level` 的局部变量：CP-3.3-4 要能用 `ast` 一眼断言
+    # "函数体内不存在任何 `level = ...` 赋值"，留个同名变量会让那条静态门变钝。
+    raw_level = conclusion.get("level")
+
+    raw_checks = conclusion.get("goal_checks")
+    if isinstance(raw_checks, list) and raw_checks:
+        # 新快照：执行环节判的三态**原样透传**，报告侧一个字段都不改（不重判、
+        # 不改写 verdict、不补 evidence_ids —— 那是 `_decide_conclusion` 的活）。
+        goal_checks: List[Any] = list(raw_checks)
+    else:
+        plan = state.get("reproduction_plan")
+        expected_results = plan.get("expected_results") if isinstance(plan, dict) else None
+        goal_checks = _verify_expected_results(expected_results, result)
 
     annotations: List[str] = []
 
-    # S7-08：plan 上移到 annotations 判定之前（原在 goal_checks 处才取），供第 4 条
-    # 标注复用，**不新增读取**（架构 sp7 §18.1.2 落点 7）。
-    plan = state.get("reproduction_plan")
-
+    # ① simulation —— **只由 simulation_notice 触发**（审计命中已不参与，S8-09）。
     notice = state.get("simulation_notice")
-    has_notice = notice is not None and bool(str(notice).strip())
-    audit_hits = audit.get("hits") if isinstance(audit, dict) else None
-    if has_notice or bool(audit_hits):
+    if notice is not None and bool(str(notice).strip()):
         annotations.append("simulation")
 
+    # ② credential_degraded —— 既有逻辑一字不动。
     if result.get("degraded_credentials"):
         annotations.append("credential_degraded")
 
+    # ③ incomplete_execution —— 既有逻辑一字不动（unexecuted_steps ∨ budget_truncated；
+    # attribution_unavailable 不触发，R-2 保守语义）。
     reconciliation = result.get("step_reconciliation")
     unexecuted = (
         reconciliation.get("unexecuted_steps")
         if isinstance(reconciliation, dict)
         else None
     )
-    # ⚠ S7-11（T-S7-7-7）曾计划在此补一条"planned > 0 且 completed < planned"的析取
-    # 项，**实施时撤回**：exit_ok 为真时"某步未完成"等价于"该步一条命令都没跑"，
-    # 该析取项唯一新增的只有 attribution_unavailable 那一格——而"归属不可用时不打
-    # 未执行标注"是既有产品契约（R-2 保守语义，_reconcile_steps docstring 明写，
-    # tests/test_sprint5_t33_conclusion.py 与 t34_report_render.py 两处守着）。
-    # ⇒ 标注条件一字不改（dev-plan §56 P-47）。
     if bool(unexecuted) or result.get("budget_truncated") is True:
         annotations.append("incomplete_execution")
 
-    # S7-08 第 4 条标注（**末尾追加**）：计划自报"已按本机可跑规模缩过" → 强制不得
-    # 评为科学复现（下方 ``and not annotations`` 即该降档通道，AC-S7-38 / Maria 裁决 6）。
-    # 旧 checkpoint 无该键时 ``.get()`` 返回 None；用 ``is True`` 而非真值判断，
-    # 使字符串 ``"false"`` 判 False（``bool("false") is True`` 陷阱）。
+    # ④ scale_reduced —— 第 4 条，末尾追加，标记为假时全链路零扰动（AC-S7-38）。
+    # ⚠ 它**不再参与降档**（档位不在本函数里定），但保留为标注：
+    #   报告顶部仍要如实声明"本次是按缩小后的规模跑的"。
+    plan = state.get("reproduction_plan")
     if isinstance(plan, dict) and plan.get("scale_reduced") is True:
         annotations.append("scale_reduced")
 
-    expected_results = plan.get("expected_results") if isinstance(plan, dict) else None
-    goal_checks = _verify_expected_results(expected_results, result)
-
-    if not success:
-        level = "none"
-    elif (
-        goal_checks
-        and all(check.get("verdict") == _VERDICT_MATCH for check in goal_checks)
-        and not annotations
-    ):
-        level = "science"
-    else:
-        level = "engineering"
-
-    return {"level": level, "annotations": annotations, "goal_checks": goal_checks}
-
-
-# ---------------------------------------------------------------------------
-# 路径解析与校验（resolve + is_relative_to(WORKSPACE_DIR)，与 C1 code_output_dir 对齐）
-# ---------------------------------------------------------------------------
+    return {
+        "level": raw_level if isinstance(raw_level, str) else "",
+        "annotations": annotations,
+        "goal_checks": goal_checks,
+    }
 
 
 def _workspace_root(state: GlobalState) -> Path:
@@ -776,7 +776,7 @@ def _render_full_success(state: GlobalState, conclusion: Dict[str, Any]) -> List
     # 结论卡片（两级措辞）
     lines.append("## 复现结论")
     lines.append("")
-    if level == "science":
+    if level == "复现成功":
         lines.append("> ✅ **复现成功（科学复现）**：代码已在隔离环境中成功执行，"
                      "且\"计划目标回验\"全部条目符合计划预期、无诚实性标注。")
     else:
@@ -1024,7 +1024,7 @@ def _render_report(
     纯确定性函数，缺省时安全重算（audit 缺省 None = 未审计，不触发 simulation）。
     """
     if conclusion is None:
-        conclusion = _determine_conclusion(state, state.get("execution_result"), audit)
+        conclusion = _assemble_conclusion(state, state.get("execution_result"), audit)
     lines: List[str] = []
     lines.extend(_header(state, form))
     # 正交标注声明块：任一标注 → 报告顶部显著声明（AC-S5-11，三形态一致）。
@@ -1057,21 +1057,21 @@ def reporting(state: GlobalState) -> dict:
     空串 → ``honesty_audit=None``（未审计语义），不调用；目录不存在等异常路径由
     ``audit_code_dir`` 自身容忍（WARNING + 空结果），命中绝不阻断报告生成。
 
-    **结论判定（S5-04，T-S5-3-3，架构 §7.4）**：审计之后、三形态判定之前调用
-    ``_determine_conclusion``（纯确定性，零 LLM）算出两级结论 + 正交标注 +
-    goal_checks；conclusion 经 ``_render_report`` 显式参数消费（T-S5-3-4 渲染：
-    两级措辞 / 声明块 / 回验节 / 对账节 / 删列 / 降维），**不进返回契约**。
+    **结论组装（S5-04 → S8 批次 3 换发）**：审计之后、三形态判定之前调用
+    ``_assemble_conclusion``（纯确定性，零 LLM）**只取不判** —— 档位与逐条结论
+    来自执行环节落盘的 ``execution_result.conclusion``，本节点另加四条正交标注；
+    conclusion 经 ``_render_report`` 显式参数消费，**不进返回契约**。
     """
     code_output_dir = state.get("code_output_dir")
     honesty_audit: Optional[Dict[str, Any]] = (
         audit_code_dir(code_output_dir) if code_output_dir else None
     )
 
-    # S5-04（T-S5-3-3）：两级结论 + 正交标注 + 定性目标回验——紧随审计之后、
-    # 三形态判定之前算好（纯确定性，audit 直接喂本地变量；conclusion 为报告内
-    # 消费，经 _render_report 显式参数传递（T-S5-3-4），不进返回契约）。
+    # 批次 3（T-S8-3-3）：结论**只组装不判定** —— 档位/逐条结论取自执行环节落盘的
+    # `conclusion`，本节点只补四条正交标注。紧随审计之后、三形态判定之前算好
+    # （纯确定性；conclusion 为报告内消费，经 _render_report 显式参数传递，不进返回契约）。
     exec_result = state.get("execution_result")
-    conclusion = _determine_conclusion(state, exec_result, honesty_audit)
+    conclusion = _assemble_conclusion(state, exec_result, honesty_audit)
 
     form = _determine_report_form(state)
     markdown = _render_report(state, form, conclusion, honesty_audit)

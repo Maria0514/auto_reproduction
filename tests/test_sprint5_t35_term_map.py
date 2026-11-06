@@ -174,7 +174,7 @@ def test_cp351_covers_report_forms_conclusions_annotations_audit_decisions():
     """报告三形态 / 两级档位 / 三标注 / 三审计规则 / 三决策值——各 domain 值域精确对齐。"""
     assert _domain_values("report_form") == {"full_success", "code_only", "degraded"}
     assert _domain_values("conclusion_level") == {"science", "engineering", "none"}
-    # annotation 第 4 值 scale_reduced 为 S7-08 新增（reporting._determine_conclusion
+    # annotation 第 4 值 scale_reduced 为 S7-08 新增（reporting._assemble_conclusion
     # 末尾追加）——集合等式**只加一项、不放宽形态**（仍是 ``==`` 精确对齐）。
     assert _domain_values("annotation") == {
         "simulation", "credential_degraded", "incomplete_execution", "scale_reduced",

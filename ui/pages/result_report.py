@@ -56,7 +56,7 @@ from config import STREAMLIT_PAGE_INPUT
 # 复用 reporting 节点的三形态判定 + 两级结论判定（reporting.py 仅 import config +
 # core.state，轻量，不拉起 LLM / langchain 重链路）——形态卡片与报告正文同一判定，
 # 杜绝两份不一致结论（sp5 T-S5-3-5：full_success 卡片按 conclusion.level 两级措辞）。
-from core.nodes.reporting import _determine_conclusion, _determine_report_form
+from core.nodes.reporting import _assemble_conclusion, _determine_report_form
 # S5-09 术语治理（T-S5-3-5）：内部枚举经 humanize 转用户可读中文再渲染。
 from ui.term_map import humanize
 
@@ -118,21 +118,36 @@ _FORM_CARD_SPEC: Dict[str, Tuple[str, str, str, str, str]] = {
 }
 
 
+# 四档结论的档名（与 `core/nodes/execution.py::_LEVEL_*` 逐字相同；报告侧不 import
+# execution —— 那是带 LLM 的重模块，会破 `reporting` 的纯度红线与页面启动开销）。
+_LEVEL_SUCCESS = "复现成功"
+_LEVEL_PARTIAL = "部分复现"
+
+
 def _conclusion_card_key(form: str, state: Dict) -> str:
     """三形态 → 卡片 spec key（纯函数，模块级可直测）。
 
-    full_success 按 ``reporting._determine_conclusion`` 两级分卡（science /
-    engineering；success=True 下不会是 none），与报告正文同一判定；其余形态
-    原样透传，未知形态兜底 degraded（与旧 ``.get(form, degraded)`` 行为一致）。
+    full_success 按执行环节判出的四档再分卡（``T-S8-3-3`` 起由两级改四档）：
+        - 「复现成功」→ ``full_success_science``；
+        - 「部分复现」→ ``full_success_engineering``（**与上一档不同的卡**）；
+        - 档位缺失 / 旧快照 / 其它取值 → ``full_success_engineering``（保守：不冒充分）。
+    🔴 **两条不许再落到同一张卡**（CP-3.3-3：静默降级是本项目最危险的形态 ——
+    不报错、只是把人看的东西悄悄换掉）。其余形态原样透传，未知形态兜底 degraded。
+
+    ⚠ 卡片**文案**本身的四档换发在 `T-S8-3-8` / `T-S8-3-9`；本函数只负责"分到哪张卡"。
     """
     state = state or {}
     if form != "full_success":
         return form if form in _FORM_CARD_SPEC else "degraded"
-    conclusion = _determine_conclusion(
+    conclusion = _assemble_conclusion(
         state, state.get("execution_result"), state.get("honesty_audit")
     )
     level = (conclusion or {}).get("level")
-    return "full_success_science" if level == "science" else "full_success_engineering"
+    if level == _LEVEL_SUCCESS:
+        return "full_success_science"
+    if level == _LEVEL_PARTIAL:
+        return "full_success_engineering"
+    return "full_success_engineering"
 
 
 # =========================================================================== #

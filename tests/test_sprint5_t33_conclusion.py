@@ -1,4 +1,4 @@
-"""T-S5-3-3 自测：S5-04 结论判定 `_determine_conclusion` + 回验 `_verify_expected_results`。
+"""T-S5-3-3 自测：S5-04 结论判定 `_assemble_conclusion` + 回验 `_verify_expected_results`。
 
 覆盖 dev-plan §批次3 CP-3.3-1 ~ CP-3.3-4：
     - CP-3.3-1 level 三值参数化：success=False→none / success=True+标注→engineering
@@ -32,7 +32,7 @@ from core.state import ExecutionMode
 # 必须 importlib 取模块对象。
 reporting_module = importlib.import_module("core.nodes.reporting")
 reporting = reporting_module.reporting
-_determine_conclusion = reporting_module._determine_conclusion
+_assemble_conclusion = reporting_module._assemble_conclusion
 _verify_expected_results = reporting_module._verify_expected_results
 
 
@@ -142,7 +142,7 @@ def _state(
 def test_cp_3_3_1_success_false_is_none_even_if_goals_match():
     """success=False → none，哪怕 goal_checks 全"符合"且无标注。"""
     state = _state(_exec_result(success=False))
-    out = _determine_conclusion(state, state["execution_result"], None)
+    out = _assemble_conclusion(state, state["execution_result"], None)
     assert out["level"] == "none"
     assert [c["verdict"] for c in out["goal_checks"]] == ["符合", "符合"]
 
@@ -150,7 +150,7 @@ def test_cp_3_3_1_success_false_is_none_even_if_goals_match():
 def test_cp_3_3_1_exec_result_none_is_none():
     """exec_result=None（未执行）→ none，不崩。"""
     state = _state(None, expected_results=[])
-    out = _determine_conclusion(state, None, None)
+    out = _assemble_conclusion(state, None, None)
     assert out["level"] == "none"
     assert out["annotations"] == []
     assert out["goal_checks"] == []
@@ -159,7 +159,7 @@ def test_cp_3_3_1_exec_result_none_is_none():
 def test_cp_3_3_1_success_with_annotation_is_engineering_never_science():
     """success=True + 标注 → engineering 禁 science（goal_checks 全"符合"也不行）。"""
     state = _state(_exec_result(), simulation_notice="数据加载部分为模拟实现")
-    out = _determine_conclusion(state, state["execution_result"], None)
+    out = _assemble_conclusion(state, state["execution_result"], None)
     assert out["level"] == "engineering"
     assert out["annotations"] == ["simulation"]
     assert all(c["verdict"] == "符合" for c in out["goal_checks"])  # 被标注单独否决
@@ -168,7 +168,7 @@ def test_cp_3_3_1_success_with_annotation_is_engineering_never_science():
 def test_cp_3_3_1_all_match_no_annotation_is_science():
     """success=True ∧ goal_checks 全"符合"且非空 ∧ 无标注 → science。"""
     state = _state(_exec_result())
-    out = _determine_conclusion(state, state["execution_result"], AUDIT_CLEAN)
+    out = _assemble_conclusion(state, state["execution_result"], AUDIT_CLEAN)
     assert out["level"] == "science"
     assert out["annotations"] == []
     assert len(out["goal_checks"]) == 2
@@ -196,7 +196,7 @@ def test_cp_3_3_1_all_match_no_annotation_is_science():
 def test_cp_3_3_1_success_without_full_match_is_engineering(expected_results):
     """success=True 但 goal_checks 空 / 含未验证 / 含不符 → engineering（禁 science）。"""
     state = _state(_exec_result(), expected_results=expected_results)
-    out = _determine_conclusion(state, state["execution_result"], None)
+    out = _assemble_conclusion(state, state["execution_result"], None)
     assert out["level"] == "engineering"
     assert out["annotations"] == []
 
@@ -209,7 +209,7 @@ def test_cp_3_3_1_success_without_full_match_is_engineering(expected_results):
 def test_cp_3_3_2_simulation_from_notice():
     """路径①：simulation_notice 非空 → simulation 标注（audit=None 未审计）。"""
     state = _state(_exec_result(), simulation_notice="训练数据以随机模拟生成")
-    out = _determine_conclusion(state, state["execution_result"], None)
+    out = _assemble_conclusion(state, state["execution_result"], None)
     assert out["annotations"] == ["simulation"]
     assert out["level"] == "engineering"
 
@@ -217,7 +217,7 @@ def test_cp_3_3_2_simulation_from_notice():
 def test_cp_3_3_2_simulation_from_audit_hits():
     """路径②：审计 hits 非空 → simulation 标注（notice 为 None 也触发）。"""
     state = _state(_exec_result())
-    out = _determine_conclusion(state, state["execution_result"], AUDIT_HIT)
+    out = _assemble_conclusion(state, state["execution_result"], AUDIT_HIT)
     assert out["annotations"] == ["simulation"]
     assert out["level"] == "engineering"
 
@@ -225,7 +225,7 @@ def test_cp_3_3_2_simulation_from_audit_hits():
 def test_cp_3_3_2_credential_degraded_from_snapshot():
     """路径③：exec_result.degraded_credentials 快照非空 → credential_degraded。"""
     state = _state(_exec_result(degraded_credentials=["wandb_api_key"]))
-    out = _determine_conclusion(state, state["execution_result"], None)
+    out = _assemble_conclusion(state, state["execution_result"], None)
     assert out["annotations"] == ["credential_degraded"]
     assert out["level"] == "engineering"
 
@@ -241,7 +241,7 @@ def test_cp_3_3_2_incomplete_from_unexecuted_steps():
         "attribution_unavailable": False,
     }
     state = _state(_exec_result(step_reconciliation=recon))
-    out = _determine_conclusion(state, state["execution_result"], None)
+    out = _assemble_conclusion(state, state["execution_result"], None)
     assert out["annotations"] == ["incomplete_execution"]
     assert out["level"] == "engineering"
 
@@ -249,7 +249,7 @@ def test_cp_3_3_2_incomplete_from_unexecuted_steps():
 def test_cp_3_3_2_incomplete_from_budget_truncated():
     """路径⑤：budget_truncated=True → incomplete_execution（预算截断有痕）。"""
     state = _state(_exec_result(budget_truncated=True))
-    out = _determine_conclusion(state, state["execution_result"], None)
+    out = _assemble_conclusion(state, state["execution_result"], None)
     assert out["annotations"] == ["incomplete_execution"]
     assert out["level"] == "engineering"
 
@@ -266,7 +266,7 @@ def test_cp_3_3_2_attribution_unavailable_does_not_trigger():
         "attribution_unavailable": True,
     }
     state = _state(_exec_result(step_reconciliation=recon))
-    out = _determine_conclusion(state, state["execution_result"], AUDIT_CLEAN)
+    out = _assemble_conclusion(state, state["execution_result"], AUDIT_CLEAN)
     assert out["annotations"] == []
     assert out["level"] == "science"  # 无标注 + 全符合 → 不因归属失效误降档
 
@@ -274,8 +274,8 @@ def test_cp_3_3_2_attribution_unavailable_does_not_trigger():
 def test_cp_3_3_2_audit_none_means_unaudited_not_hit():
     """audit=None = 未审计（区别于 {"clean": True, "hits": []}）：不触发 simulation。"""
     state = _state(_exec_result())
-    out_none = _determine_conclusion(state, state["execution_result"], None)
-    out_clean = _determine_conclusion(state, state["execution_result"], AUDIT_CLEAN)
+    out_none = _assemble_conclusion(state, state["execution_result"], None)
+    out_clean = _assemble_conclusion(state, state["execution_result"], AUDIT_CLEAN)
     assert out_none["annotations"] == []
     assert out_clean["annotations"] == []
     assert out_none["level"] == "science" == out_clean["level"]
@@ -287,7 +287,7 @@ def test_cp_3_3_2_annotations_orthogonal_and_deduped():
         _exec_result(budget_truncated=True, degraded_credentials=["hf_token"]),
         simulation_notice="评测部分为模拟",
     )
-    out = _determine_conclusion(state, state["execution_result"], AUDIT_HIT)
+    out = _assemble_conclusion(state, state["execution_result"], AUDIT_HIT)
     assert out["annotations"] == ["simulation", "credential_degraded", "incomplete_execution"]
     assert out["level"] == "engineering"
 
@@ -304,7 +304,7 @@ def test_cp_3_3_2_old_checkpoint_7key_exec_result_no_crash():
         "environment_info": {},
     }
     state = _state(old)
-    out = _determine_conclusion(state, old, None)
+    out = _assemble_conclusion(state, old, None)
     assert out["annotations"] == []
     # metrics_groups 缺失 → trend 全"未验证" → 只能 engineering
     assert out["level"] == "engineering"
@@ -467,8 +467,8 @@ def test_cp_3_3_4_deterministic_same_input_same_output():
     state_snapshot = copy.deepcopy(state)
     audit = copy.deepcopy(AUDIT_HIT)
 
-    first = _determine_conclusion(state, state["execution_result"], audit)
-    second = _determine_conclusion(state, state["execution_result"], audit)
+    first = _assemble_conclusion(state, state["execution_result"], audit)
+    second = _assemble_conclusion(state, state["execution_result"], audit)
 
     assert first == second
     assert json.dumps(first, ensure_ascii=False, sort_keys=True) == json.dumps(
@@ -479,8 +479,8 @@ def test_cp_3_3_4_deterministic_same_input_same_output():
 
 
 def test_cp_3_3_4_signature_three_params():
-    """签名契约（T-S5-3-2 交接）：_determine_conclusion(state, exec_result, audit)。"""
-    params = list(inspect.signature(_determine_conclusion).parameters.keys())
+    """签名契约（T-S5-3-2 交接）：_assemble_conclusion(state, exec_result, audit)。"""
+    params = list(inspect.signature(_assemble_conclusion).parameters.keys())
     assert params == ["state", "exec_result", "audit"]
     params_v = list(inspect.signature(_verify_expected_results).parameters.keys())
     assert params_v == ["expected_results", "exec_result"]
