@@ -118,6 +118,55 @@ _GUARDED_CONSTANTS: Tuple[Tuple[str, str], ...] = (
     # S8-01 / T-S8-1b-4：护栏 1 —— 计划审核页顶部只读展示的小节标题与兜底句。
     ("ui.pages.plan_review", "_SUCCESS_CRITERIA_HEADING"),
     ("ui.pages.plan_review", "_SUCCESS_CRITERIA_FALLBACK"),
+    # === Sprint 8 批次 3（T-S8-3-10 一次登记，2026-11-06）===
+    # 批次 3 新增的报告侧文案（每一条都直接印给用户，故逐条进表）。
+    ("core.nodes.reporting", "_LEGACY_CONCLUSION_NOTE"),
+    ("core.nodes.reporting", "_ANNOTATION_NOTICES_LEAD"),
+    ("core.nodes.reporting", "_LEVEL_BANNER_SUCCESS"),
+    ("core.nodes.reporting", "_LEVEL_BANNER_PARTIAL"),
+    ("core.nodes.reporting", "_LEVEL_BANNER_CODE_ONLY"),
+    ("core.nodes.reporting", "_LEVEL_BANNER_FAILED"),
+    ("core.nodes.reporting", "_LEVEL_BANNER_LEGACY"),
+    ("core.nodes.reporting", "_FORM_STRUCTURE_FULL_SUCCESS"),
+    ("core.nodes.reporting", "_FORM_STRUCTURE_CODE_ONLY"),
+    ("core.nodes.reporting", "_FORM_STRUCTURE_DEGRADED"),
+    ("core.nodes.reporting", "_RESULT_BLOCKS_HEADING"),
+    ("core.nodes.reporting", "_RESULT_BLOCKS_VERIFY_LEAD"),
+    ("core.nodes.reporting", "_RESULT_BLOCKS_CAVEAT_LEAD"),
+    ("core.nodes.reporting", "_RESULT_BLOCKS_BUDGET_CAVEAT"),
+    ("core.nodes.reporting", "_RESULT_BLOCK_EVIDENCE_LABEL"),
+    ("core.nodes.reporting", "_GOAL_CHECKS_LEAD"),
+    ("core.nodes.reporting", "_GOAL_CHECKS_SUMMARY_NOTE"),
+    ("core.nodes.reporting", "_GOAL_CHECKS_TABLE_HEAD"),
+    ("core.nodes.reporting", "_EVIDENCE_NOT_VERIFIED_LABEL"),
+    ("core.nodes.reporting", "_AUDIT_FINDINGS_HEADING"),
+    ("core.nodes.reporting", "_AUDIT_FINDINGS_LEAD"),
+    ("core.nodes.reporting", "_SUCCESS_CRITERIA_HEADING"),
+    ("core.nodes.reporting", "_SUCCESS_CRITERIA_LEAD"),
+    # UI 侧新增（结果页空态与核验边界说明）。
+    ("ui.pages.result_report", "_NO_RESULT_BLOCKS_NOTE"),
+    ("ui.pages.result_report", "_RESULT_BLOCKS_VERIFY_LEAD"),
+    # 批次 2 遗留（提出时未进表，T-S8-3-10 补齐）：
+    ("core.nodes.execution", "_NO_VERIFIABLE_OUTPUT_SUMMARY_LEAD"),
+    ("core.nodes.execution", "_NO_VERIFIABLE_OUTPUT_FIX_HINT"),
+    ("core.nodes.execution", "_NO_METRICS_EARLY_STOP_SUMMARY"),  # P-S8-8
+    # 批次 2 验钞不成立原因（13 条，报告与面板都会印）+ 逐条回验三态（3 条）。
+    ("core.nodes.execution", "_EV_REASON_SOURCE_MISSING"),
+    ("core.nodes.execution", "_EV_REASON_SOURCE_AMBIGUOUS"),
+    ("core.nodes.execution", "_EV_REASON_OUT_OF_SCOPE"),
+    ("core.nodes.execution", "_EV_REASON_IN_EXTRA_COMMAND"),
+    ("core.nodes.execution", "_EV_REASON_NOT_FOUND"),
+    ("core.nodes.execution", "_EV_REASON_UNREADABLE"),
+    ("core.nodes.execution", "_EV_REASON_READ_ERROR"),
+    ("core.nodes.execution", "_EV_REASON_VALUE_NOT_IN_FILE"),
+    ("core.nodes.execution", "_EV_REASON_NO_BASELINE"),
+    ("core.nodes.execution", "_EV_REASON_METRIC_MISSING"),
+    ("core.nodes.execution", "_EV_REASON_METRIC_AMBIGUOUS"),
+    ("core.nodes.execution", "_EV_REASON_NO_VALUE"),
+    ("core.nodes.execution", "_EV_REASON_VALUE_MISMATCH"),
+    ("core.nodes.execution", "_VERDICT_CONFIRMED"),
+    ("core.nodes.execution", "_VERDICT_NOT_CONFIRMED"),
+    ("core.nodes.execution", "_VERDICT_UNVERIFIABLE"),
 )
 
 # --------------------------------------------------------------------------- #
@@ -146,9 +195,9 @@ _GUARDED_CONSTANTS: Tuple[Tuple[str, str], ...] = (
 #   ⚠ `EXPECTED_TERM_LABELS_N` 本批**零改动**（批次 1b 不碰 `ui/term_map.py`）；
 #   它的目标值由批次 3 的 T-S8-3-1 / T-S8-3-10 精确定档，**届时的现值是 18 不是 15**。
 # --------------------------------------------------------------------------- #
-EXPECTED_TERM_LABELS_N: int = 44
-EXPECTED_CONSTANTS_N: int = 18
-EXPECTED_N: int = EXPECTED_TERM_LABELS_N + EXPECTED_CONSTANTS_N  # == 62
+EXPECTED_TERM_LABELS_N: int = 45
+EXPECTED_CONSTANTS_N: int = 62
+EXPECTED_N: int = EXPECTED_TERM_LABELS_N + EXPECTED_CONSTANTS_N  # == 107
 
 # 既有守门黑名单的核心词（只做"没被掏空"的下界校验，
 # 不写成相等——日后清理那 16 处时 `_BLACKLIST` 可能合法扩充）。
