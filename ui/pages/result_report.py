@@ -7,13 +7,10 @@ dev-plan：sprint3/dev-plan.md 任务 E3（CP-E3-1~4，L601-621）。
 
     纯只读终态页：``poll_state`` 读 ``report_path`` → 读该 Markdown 文件 →
     ``st.markdown`` 完整渲染。在 Markdown 全文之上额外提供结构化区块：
-        - 顶部结论卡片（三形态骨架不动；full_success 按 conclusion.level 两级措辞，
-          sp5 T-S5-3-5 与报告正文同口径：science → "复现成功（科学复现）"；
-          engineering → "代码跑通（工程复现），论文实验结论未验证"，AC-S5-07
-          措辞红线：engineering 卡片禁"复现成功"字样）；
-        - 指标对比表（论文 baseline vs 本次复现，**B 档仅展示不硬判定**，
-          与 Q-S3-01 一致，绝不出现「达标 / 不达标」结论；sp5 AC-S5-09：
-          计划 expected 已定性化，对比表删 expected 列，与报告正文同口径）；
+        - 顶部结论卡片（三形态骨架不动；full_success 按 `conclusion.level` **四档**
+          措辞，`T-S8-3-8` 起与报告正文同口径——"判了哪一档"只由四个档名说）；
+        - 结果块（``conclusion.result_blocks``，`T-S8-3-9` 起替代旧的指标对比表：
+          分块 / 分列 / 列名全部由执行环节决定，本页照着渲染）；
         - artifact 清单（``execution_result.artifacts``，可定位）；
         - 修复历程（``fix_loop_history`` 逐轮）；
         - 代码位置（``code_output_dir``）+ deliverables（``reproduction_plan.deliverables``）。
@@ -77,26 +74,24 @@ _KEY_INPUT_SUBMITTED = "_input_submitted"
 # iframe Tailwind tree-shake 坑，与 plan_review / analysis_progress 同范式）。
 # (标题, 描述, 背景, 边框, 文字色)。
 #
-# sp5 T-S5-3-5 口径差同步（与 reporting._render_full_success 报告正文同措辞，
-# AC-S5-07 红线）：三形态骨架不动，full_success 拆两级卡片——
-#     science      → "复现成功（科学复现）"；
-#     engineering  → "代码跑通（工程复现），论文实验结论未验证"
-#                    （标题与描述均禁"复现成功"字样）。
+# `T-S8-3-8` 四档换发（与 reporting 报告正文同口径）：三形态骨架不动，
+# full_success 拆两张卡，分别对应前两档；后两档落在 degraded 形态上——
+#     复现成功            → full_success_science；
+#     部分复现            → full_success_engineering；
+#     仅代码跑通 / 失败   → 由 degraded 卡承载（判了哪一档以报告正文为准）。
 _FORM_CARD_SPEC: Dict[str, Tuple[str, str, str, str, str]] = {
     "full_success_science": (
-        "✅ 复现成功（科学复现）",
-        "代码已在隔离环境中成功执行，且「计划目标回验」全部条目符合计划预期、"
-        "无诚实性标注。下方指标对比仅做论文值与复现值的并列展示，仅供参考对比，"
-        "不做硬性结论判定。",
+        "✅ 复现成功",
+        "代码在隔离环境里跑通，计划里写明的本篇达标线经执行环节逐条判断、"
+        "物证经系统核验，核心结论得到印证。逐条结论与物证见报告全文。",
         "#dcfce7",
         "#16a34a",
         "#166534",
     ),
     "full_success_engineering": (
-        "☑️ 代码跑通（工程复现），论文实验结论未验证",
-        "代码已在隔离环境中成功执行并解析出指标，但论文的实验结论尚未得到验证"
-        "（详见报告全文的「重要声明」与「计划目标回验」节）。下方指标对比仅做"
-        "论文值与复现值的并列展示，仅供参考对比，不做硬性结论判定。",
+        "☑️ 部分复现",
+        "代码跑通、也交出了结果，但本篇达标线只被部分印证"
+        "（未印证或无法核实的条目见报告全文「计划目标回验」节）。",
         "#dcfce7",
         "#16a34a",
         "#166534",
@@ -109,8 +104,9 @@ _FORM_CARD_SPEC: Dict[str, Tuple[str, str, str, str, str]] = {
         "#1e40af",
     ),
     "degraded": (
-        "⚠️ 未成功复现（降级）",
-        "本次未能完成端到端复现，系统保留了已生成的代码与产物供人工接管。降级原因见下方。",
+        "⚠️ 含失败环节的流程报告",
+        "这份报告里存在没能跑完或没达标的环节，系统保留了已生成的代码与产物供人工接管。"
+        "具体判了哪一档，以报告正文「复现结论」节为准。",
         "#fef2f2",
         "#dc2626",
         "#991b1b",

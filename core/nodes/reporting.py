@@ -26,9 +26,9 @@ interrupt**：只读全局状态，按形态拼装 Markdown，写入 ``report_pa
       保留英文。
 
 sp5 渲染改造（T-S5-3-4，S5-04/05/06/10，架构 §7.4/§7.5/§7.6/§7.10）：
-    - **两级措辞（AC-S5-07 红线）**：full_success 结论卡片按 conclusion.level 输出——
-      science → "复现成功（科学复现）"；engineering → "代码跑通（工程复现），论文
-      实验结论未验证"，engineering 报告全文禁"复现成功"字样；三形态骨架不动。
+    - **四档措辞（`T-S8-3-8`，PRD v4.1）**：结论卡片按 `conclusion.level` 四档输出
+      （复现成功 / 部分复现 / 仅代码跑通 / 失败），**判了哪一档只由这四个档名说**；
+      三形态骨架不动。旧的两级档名（已在 PRD v4.1 作废）不再出现于任何用户文本。
     - **正交标注声明块（AC-S5-03/11/12）**：conclusion.annotations 非空 → 报告顶部
       "重要声明"节（simulation → notice 原文 + 审计 hits 证据表；credential_degraded
       → 降级凭证清单，purpose 中文说明查 plan.required_credentials；
@@ -47,7 +47,7 @@ sp5 渲染改造（T-S5-3-4，S5-04/05/06/10，架构 §7.4/§7.5/§7.6/§7.10�
 sp7 渲染增量（S7-08，T-S7-5-9，架构 sp7 §18.1.2 落点 7/9 + §18.7(6)）：
     - **第 4 条正交标注 ``scale_reduced``**（``_assemble_conclusion`` **末尾追加**）
       ← ``reproduction_plan.scale_reduced is True``。经既有 ``and not annotations``
-      通道**强制不得评为科学复现**（AC-S7-38）；``ui/pages/result_report.py`` 复用
+      通道**强制不得评为最高档**（AC-S7-38）；``ui/pages/result_report.py`` 复用
       同一判定函数，结论卡片**零改动**自动跟随降档。
     - **声明块第 4 段**「缩小规模复现」：静态文案 ``_SCALE_REDUCED_DECLARATION`` +
       ``local_fit_note`` 原文（非空才附）。声明块在三形态分支**之前**渲染、三形态
@@ -447,7 +447,11 @@ def _header(state: GlobalState, form: str) -> List[str]:
     if title:
         lines.append(f"- 论文标题（Title）: {title}")
     lines.append(f"- 生成时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    lines.append(f"- 报告形态: `{form}`")
+    # `T-S8-3-8`：不再把内部键（`full_success` / `code_only` / `degraded`）印给用户。
+    # ⚠ 刻意**不 import `ui.term_map`**（那会造成 core → ui 反向依赖）：改用本模块内的
+    # 结构描述映射表，三条文案已进术语守门（`T-S8-3-10`）。⇒ "两处描述同一件事"的
+    # 轻微重复是知情的（`P-S8-3` / `R-S8-24`），换来分层不被打破。
+    lines.append(f"- 报告形态：{_REPORT_FORM_STRUCTURE.get(form, '未识别的报告形态')}")
     lines.append("")
     return lines
 
@@ -519,6 +523,47 @@ _ANNOTATION_NOTICES_LEAD: str = (
     "（档位由执行环节按你批准过的计划标准判出，见「复现结论」节）。"
 )
 
+#: 四档档名（`T-S8-3-8`）：与 `core/nodes/execution._LEVEL_*` **逐字相同**。
+#: ⚠ 本模块**不 import execution**（那是带 LLM 的重模块，会破"reporting 纯读、零 LLM"
+#: 的既有红线与页面启动开销）⇒ 四个字面量在此各写一份；两处走散的防线是
+#: `T-S8-3-10` 的交叉断言（报告侧四档字面量 == execution._LEVELS）。
+_LEVEL_SUCCESS: str = "复现成功"
+_LEVEL_PARTIAL: str = "部分复现"
+_LEVEL_CODE_ONLY: str = "仅代码跑通"
+_LEVEL_FAILED: str = "失败"
+
+#: 四档的「复现结论」横幅（`T-S8-3-8`，Maria 拍板 2：**结论一律由四档来说**）。
+#: 旧的两级档名已作废（PRD v4.1），本 Sprint 起只认四档。
+_LEVEL_BANNER_SUCCESS: str = (
+    "> ✅ **复现成功**：代码在隔离环境里跑通，并且计划里写明的**本篇达标线**经执行环节"
+    "逐条判断、物证经系统核验，核心结论得到印证。"
+)
+_LEVEL_BANNER_PARTIAL: str = (
+    "> ☑️ **部分复现**：代码跑通、也交出了结果，但本篇达标线只被**部分印证**——"
+    "未印证或无法核实的条目见下方「计划目标回验」。"
+)
+_LEVEL_BANNER_CODE_ONLY: str = (
+    "> ⚠️ **仅代码跑通**：代码跑通了，但没交出让本篇达标线成立的结果"
+    "（细节见下方回验与结果节）。系统保留了已生成的代码与产物供人工接管。"
+)
+_LEVEL_BANNER_FAILED: str = (
+    "> ❌ **失败**：本次未能完成端到端复现，系统保留了已生成的代码与产物供人工接管。"
+)
+_LEVEL_BANNER_LEGACY: str = (
+    "> 本次报告未包含结论档位（记录来自旧版本，按新口径**不重新判定**）。"
+)
+
+#: 报告形态的**纯结构描述**（`T-S8-3-8`，替代头部直接印内部键）。
+#: 🔴 三条只描述"这份报告长什么样"，**不带结论意味**（判了哪一档由四档文案说）。
+_FORM_STRUCTURE_FULL_SUCCESS: str = "完整流程报告（代码已执行）"
+_FORM_STRUCTURE_CODE_ONLY: str = "仅代码报告（未执行）"
+_FORM_STRUCTURE_DEGRADED: str = "含失败环节的流程报告"
+_REPORT_FORM_STRUCTURE: Dict[str, str] = {
+    "full_success": _FORM_STRUCTURE_FULL_SUCCESS,
+    "code_only": _FORM_STRUCTURE_CODE_ONLY,
+    "degraded": _FORM_STRUCTURE_DEGRADED,
+}
+
 #: 结果节标题 / 核验边界导语（`T-S8-3-6b`）。用户可见 ⇒ 进术语守门。
 #: 🔴 导语是 `AR-S8-09` 的硬要求，**不得省略、不得软化**：验钞验的是台账里的物证，
 #: 不是块里每一个单元格 —— agent 完全可以在块里印 0.61、同时放一条 0.62 的合法物证。
@@ -548,7 +593,7 @@ _GOAL_CHECKS_LEAD: str = (
     "逐条结论由执行环节判断并交出物证，系统核验物证真伪；**本节只做呈现，不做判定**。"
 )
 
-#: 回验小结（`T-S8-3-6` 换发）：旧文写「不作科学复现（完全成功）级别的宣告」——
+#: 回验小结（`T-S8-3-6` 换发）：旧文写「不作最高档级别的宣告」——
 #: 档名已作废，且报告侧**不再宣告档位**。
 _GOAL_CHECKS_SUMMARY_NOTE: str = (
     "> ⚠️ 回验存在「没印证上」或「无法核实」的条目：论文的实验结论尚未得到完全验证。"
@@ -1032,31 +1077,27 @@ def _render_step_reconciliation(exec_result: Any) -> List[str]:
 def _render_full_success(state: GlobalState, conclusion: Dict[str, Any]) -> List[str]:
     """full_success：两级结论卡片 + 回验节 + 对账节 + 指标对比 + artifact + 执行概况。
 
-    sp5 T-S5-3-4（AC-S5-07 措辞红线）：结论卡片按 conclusion.level 输出——
-    science → "复现成功（科学复现）"；其余（engineering，full_success 下
-    success=True 不会是 none）→ "代码跑通（工程复现），论文实验结论未验证"，
+    `T-S8-3-8`（四档换发）：结论卡片按 conclusion.level 四档之一输出，
+    **判了哪一档只由档名说**（复现成功 / 部分复现 / 仅代码跑通 / 失败），
     engineering 报告全文不得出现"复现成功"字样。
     """
     lines: List[str] = []
     exec_result = state.get("execution_result") or {}
     level = (conclusion or {}).get("level")
 
-    # 结论卡片（两级措辞）
+    # 结论卡片（`T-S8-3-8`：四档换发，档位一律由四档文案说）
     lines.append("## 复现结论")
     lines.append("")
-    if level == "复现成功":
-        lines.append("> ✅ **复现成功（科学复现）**：代码已在隔离环境中成功执行，"
-                     "且\"计划目标回验\"全部条目符合计划预期、无诚实性标注。")
+    if level == _LEVEL_SUCCESS:
+        lines.append(_LEVEL_BANNER_SUCCESS)
+    elif level == _LEVEL_PARTIAL:
+        lines.append(_LEVEL_BANNER_PARTIAL)
+    elif level == _LEVEL_CODE_ONLY:
+        lines.append(_LEVEL_BANNER_CODE_ONLY)
+    elif level == _LEVEL_FAILED:
+        lines.append(_LEVEL_BANNER_FAILED)
     else:
-        # 降档原因指引：有标注 → 指向顶部声明块；否则 → 指向回验节（避免
-        # "回验全符合却被标注降档"时指引失准）。
-        pointer = (
-            "详见报告顶部\"重要声明\"与\"计划目标回验\"节"
-            if (conclusion or {}).get("annotations")
-            else "详见\"计划目标回验\"节"
-        )
-        lines.append("> ☑️ **代码跑通（工程复现），论文实验结论未验证**：代码已在"
-                     f"隔离环境中成功执行并解析出指标，但论文的实验结论尚未得到验证（{pointer}）。")
+        lines.append(_LEVEL_BANNER_LEGACY)
     lines.append(">")
     lines.append(f"> {_SUCCESS_CRITERIA_NOTE}")
     lines.append("")
@@ -1165,10 +1206,15 @@ def _render_degraded(state: GlobalState, conclusion: Dict[str, Any]) -> List[str
     既有表格行数断言）。
     """
     lines: List[str] = []
+    level = (conclusion or {}).get("level")
     lines.append("## 复现结论")
     lines.append("")
-    lines.append("> ⚠️ **未成功复现（降级）**：本次未能完成端到端复现，"
-                 "系统保留了已生成的代码与产物供人工接管。")
+    if level == _LEVEL_CODE_ONLY:
+        lines.append(_LEVEL_BANNER_CODE_ONLY)
+    elif level == _LEVEL_FAILED:
+        lines.append(_LEVEL_BANNER_FAILED)
+    else:
+        lines.append(_LEVEL_BANNER_LEGACY)
     lines.append("")
 
     # 本篇成功标准（T-S8-3-5）：降级路径同样要印 —— "按什么标准判的"在最需要

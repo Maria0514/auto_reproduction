@@ -21,10 +21,12 @@
     - node（节点名）← core/graph.py 七节点（中文名与 analysis_progress
       ``_NODE_DISPLAY`` / execution_monitor ``_STEP_DISPLAY`` 既有口径对齐）；
     - report_form（报告三形态）← reporting.py::_determine_report_form；
-    - conclusion_level / annotation / audit_rule ← T-S5-3-4 文案定稿清单
+      **S8 起只做纯结构描述**（不带结论意味，`T-S8-3-8`）；
+    - conclusion_level ← execution.py::_LEVELS 四档字面量，**恒等映射**（同上）；
+    - annotation / audit_rule ← T-S5-3-4 文案定稿清单
       **逐字入表**（AC-S5-07 措辞红线：engineering 禁"复现成功"字样）；
       annotation 第 4 值 ``scale_reduced`` 为 Sprint 7（S7-08）新增，源
-      ``reporting.py::_assemble_conclusion``（架构 sp7 §18.1.2）；
+      ``reporting.py::_assemble_conclusion``（架构 sp7 §18.1.2；S8 批次 3 由 `_determine_conclusion` 改名）；
     - user_fix_decision ← execution.py::_route_user_fix_decision 三决策值
       （interrupt#2 resume 契约）。
 
@@ -81,15 +83,25 @@ TERM_LABELS: Dict[str, str] = {
     "node:coding": "代码生成",
     "node:execution": "执行验证",
     "node:reporting": "汇总报告",
-    # --- report_form（reporting.py 三形态骨架；full_success 的结论措辞
-    #     由 conclusion_level 两级承载，此处仅描述形态本身，避 AC-S5-07 禁词）---
-    "report_form:full_success": "执行成功",
-    "report_form:code_only": "仅生成代码",
-    "report_form:degraded": "未成功复现（降级）",
-    # --- conclusion_level（T-S5-3-4 文案定稿，逐字入表，不改写）---
-    "conclusion_level:science": "复现成功（科学复现）",
-    "conclusion_level:engineering": "代码跑通（工程复现），论文实验结论未验证",
-    "conclusion_level:none": "未成功复现（降级）",
+    # --- report_form（reporting.py 三形态骨架）：**只描述报告结构，不带结论意味**
+    #     （S8 批次 3 `T-S8-3-8`，Maria 拍板 2：结论一律由四档来说）。
+    #     🔴 三条里**不得出现**"成功 / 未成功 / 复现 / 降级"这类判定词 ——
+    #     `CP-3.8-3` 就是这条负向断言；读者看了只该知道"这份报告长什么样"。
+    #     ⚠ 与 `core.nodes.reporting._FORM_STRUCTURE_*` 是**同一件事的两处描述**
+    #     （知情的轻微重复：`core` 不许反向依赖 `ui`），改一处必须同改另一处。
+    "report_form:full_success": "完整流程报告（代码已执行）",
+    "report_form:code_only": "仅代码报告（未执行）",
+    "report_form:degraded": "含失败环节的流程报告",
+    # --- conclusion_level（S8 四档，`T-S8-3-8`）：**恒等映射**。
+    #     🔴 **这不是"两套值"**：左边是执行环节落盘的四档字面量，右边就是它本身。
+    #     **存在理由不是做转换，而是保住术语守门的扫描通道** —— `humanize` 全仓
+    #     没有调用点（P-S8-3），这两族唯一的作用是被守门扫进覆盖面；改成"看起来
+    #     更合理"的英文内部键 + 中文展示名，就等于把 S1 起就在治的"双轨值"重新
+    #     引入。**不要当冗余删掉**（`CP-3.8-2` 就守这句话）。
+    "conclusion_level:复现成功": "复现成功",
+    "conclusion_level:部分复现": "部分复现",
+    "conclusion_level:仅代码跑通": "仅代码跑通",
+    "conclusion_level:失败": "失败",
     # --- annotation（正交标注四值：三值为 T-S5-3-4 文案定稿，第 4 值为 S7-08 新增）---
     "annotation:simulation": "模拟/未验证内容",
     "annotation:credential_degraded": "凭证降级",
