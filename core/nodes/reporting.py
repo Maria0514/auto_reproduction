@@ -257,11 +257,18 @@ def _assemble_conclusion(
     # 计划 v1.3 的 `T-S8-3-6` 又要求"签名 `(conclusion)` 单参不变"地回查台账 ⇒
     # 单参里必须带得上台账。已在 dev-plan 如实登记（口径冲突，不是静默改契约）。
     raw_ledger = conclusion.get("evidence_ledger")
+    raw_blocks = conclusion.get("result_blocks")
     return {
         "level": raw_level if isinstance(raw_level, str) else "",
         "annotations": annotations,
         "goal_checks": goal_checks,
+        # ── 以下三个键是**渲染载荷**（只读透传，不参与判定）─────────────────
+        # `evidence_ledger` 供回验表 / 结果块按 id 回查物证（T-S8-3-6）；
+        # `result_blocks` 是结果的**唯一载体**（T-S8-3-6b）；
+        # `budget_truncated` 让结果节能在"截断"时说一句"结果可能不完整"（同任务）。
         "evidence_ledger": list(raw_ledger) if isinstance(raw_ledger, list) else [],
+        "result_blocks": list(raw_blocks) if isinstance(raw_blocks, list) else [],
+        "budget_truncated": result.get("budget_truncated") is True,
     }
 
 
@@ -512,6 +519,26 @@ _ANNOTATION_NOTICES_LEAD: str = (
     "（档位由执行环节按你批准过的计划标准判出，见「复现结论」节）。"
 )
 
+#: 结果节标题 / 核验边界导语（`T-S8-3-6b`）。用户可见 ⇒ 进术语守门。
+#: 🔴 导语是 `AR-S8-09` 的硬要求，**不得省略、不得软化**：验钞验的是台账里的物证，
+#: 不是块里每一个单元格 —— agent 完全可以在块里印 0.61、同时放一条 0.62 的合法物证。
+_RESULT_BLOCKS_HEADING: str = "## 复现结果（由执行环节汇报）"
+_RESULT_BLOCKS_VERIFY_LEAD: str = (
+    "> 下表由执行环节汇报，系统核验的是它标注的来源文件与逐条结论的物证，"
+    "**未逐格核对表内每一个数字**。"
+)
+
+#: 块级说明的引出语（截断 / 结构不合法 / 对齐修正，均由收编侧写入块级 caveats）。
+_RESULT_BLOCKS_CAVEAT_LEAD: str = "> 关于下面这些结果，执行环节另有几处需要说明："
+
+#: 预算截断的说明（与块级 caveats 不同的来源，写在结果节之前）。
+_RESULT_BLOCKS_BUDGET_CAVEAT: str = (
+    "> ⚠️ **本次执行因轮次预算耗尽被提前截断**：下面汇报的结果可能不完整。"
+)
+
+#: 块内物证引用的小标签。
+_RESULT_BLOCK_EVIDENCE_LABEL: str = "物证"
+
 #: 「计划目标回验」节的导语与小节文案（`T-S8-3-6` 换发）。用户可见 ⇒ 进术语守门。
 #: 🔴 旧文写「回验为确定性比较，仅依据本次执行解析出的指标，绝不猜测」—— **判者已
 #: 换成执行环节**（S8-08），报告侧只呈现、只核物证。
@@ -760,6 +787,105 @@ def _evidence_cell(evidence_ids: Any, by_id: Dict[str, Dict[str, Any]]) -> str:
     return "<br>".join(cells)
 
 
+def _render_result_blocks(conclusion: Dict[str, Any]) -> List[str]:
+    """按执行环节汇报的 ``result_blocks`` 渲染结果节（架构 §16.5①，`T-S8-3-6b`）。
+
+    **只做三件事**：行内转义、拼装、印 caveats。**零判断、零裁剪、零排序、
+    零默认值** —— 分几块、几列、列叫什么、行怎么排，**全部由 agent 决定**，
+    代码只负责照着印（收编的六道处置已在 `_collect_result_blocks` 做完）。
+
+    🔴 **四条渲染纪律**（可静态断言，AC-S8-19②）：
+        1. **按数组顺序**渲染，**体内不调用任何排序函数**；
+        2. 体内**没有任何写死的表头字符串 / 结果分节标题**（列名一律取自块数据，
+           本节标题取自 `_RESULT_BLOCKS_HEADING` 常量）；
+        3. **入参只有 `conclusion`** —— 不读全局状态、不读执行结果对象、不读论文
+           分析里的基准值字典（一读，就会有人再拼一列"论文报告值"，预设表头当场
+           复发）。⚠ 本节刻意**不把这些标识符写进注释/文档串**：`CP-3.6b-2` 的
+           静态断言若按字符串 grep 写，会被自己文档里的名字打红（`P-S8-43` 族）；
+        4. **空块早退返 `[]`**，不印空标题。
+
+    caveats 三来源**都印在结果节之前**：块级 caveats（疑似截断 / 结构不合法 / 对齐
+    修正，收编侧写入）、`budget_truncated`，以及导语里的**核验边界**（`AR-S8-09`）。
+    """
+    blocks = (conclusion or {}).get("result_blocks")
+    if not isinstance(blocks, list) or not blocks:
+        return []
+
+    lines: List[str] = []
+    lines.append(_RESULT_BLOCKS_HEADING)
+    lines.append("")
+
+    # ── caveats 先行（三来源：块级说明 / 预算截断 / 核验边界）──────────────
+    block_caveats: List[str] = []
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        for caveat in block.get("caveats") or []:
+            text = str(caveat).strip()
+            if text and text not in block_caveats:
+                block_caveats.append(text)
+    if block_caveats:
+        lines.append(_RESULT_BLOCKS_CAVEAT_LEAD)
+        lines.append(">")
+        for caveat in block_caveats:
+            lines.append(f"> - {caveat}")
+        lines.append("")
+    if (conclusion or {}).get("budget_truncated") is True:
+        lines.append(_RESULT_BLOCKS_BUDGET_CAVEAT)
+        lines.append("")
+    lines.append(_RESULT_BLOCKS_VERIFY_LEAD)
+    lines.append("")
+
+    ledger = (conclusion or {}).get("evidence_ledger")
+    by_id: Dict[str, Dict[str, Any]] = {}
+    if isinstance(ledger, list):
+        for record in ledger:
+            if isinstance(record, dict) and record.get("id"):
+                by_id[str(record["id"])] = record
+
+    # ── 逐块渲染（数组顺序，**不排序**）──────────────────────────────────
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        title = str(block.get("title") or "").strip()
+        lines.append(f"#### {_md_escape_inline(title)}")
+        lines.append("")
+
+        note = block.get("note")
+        if isinstance(note, str) and note.strip():
+            for raw in note.splitlines():
+                lines.append(f"> {raw}")
+            lines.append("")
+
+        columns = block.get("columns") or []
+        rows = block.get("rows") or []
+        if isinstance(columns, list) and columns:
+            lines.append("| " + " | ".join(_md_escape_inline(c) for c in columns) + " |")
+            lines.append("|" + "---|" * len(columns))
+            for row in rows:
+                cells = row if isinstance(row, list) else [row]
+                lines.append(
+                    "| " + " | ".join(_md_escape_inline(c) for c in cells) + " |"
+                )
+            lines.append("")
+        else:
+            # 结构不合法 / 纯文本块（收编侧已降级为单列文本）：按原文引用展示。
+            for row in rows:
+                cells = row if isinstance(row, list) else [row]
+                for cell in cells:
+                    lines.append(f"> {_md_escape_inline(cell)}")
+                lines.append("")
+
+        evidence_ids = block.get("evidence_ids")
+        if isinstance(evidence_ids, list) and evidence_ids:
+            lines.append(
+                f"- {_RESULT_BLOCK_EVIDENCE_LABEL}：{_evidence_cell(evidence_ids, by_id)}"
+            )
+            lines.append("")
+
+    return lines
+
+
 def _render_goal_checks(conclusion: Dict[str, Any]) -> List[str]:
     """"计划目标回验"节：goal_checks 三态表（AC-S5-08）。
 
@@ -944,9 +1070,9 @@ def _render_full_success(state: GlobalState, conclusion: Dict[str, Any]) -> List
     lines.extend(_render_goal_checks(conclusion))
     lines.extend(_render_step_reconciliation(exec_result))
 
-    # 〔T-S8-3-2〕原「指标对比表」已随 `_render_metrics_comparison` 整体删除
-    # （代码预设表头 + agent 填格子）。结果由执行环节汇报的「结果块」承载，
-    # 渲染函数与调用点在同一批的 T-S8-3-6b 落地（架构 §5.9 第 1 条）。
+    # 结果块（T-S8-3-6b，原位替换已删除的「指标对比表」）：块是结果的唯一载体，
+    # 分块/分列/列名全部由执行环节决定，报告侧照着印。
+    lines.extend(_render_result_blocks(conclusion))
 
     # artifact 清单
     artifacts = exec_result.get("artifacts") or []
@@ -1052,6 +1178,12 @@ def _render_degraded(state: GlobalState, conclusion: Dict[str, Any]) -> List[str
     # 计划目标回验 + 步骤对账（S5-04/06，降级路径同样渲染）
     lines.extend(_render_goal_checks(conclusion))
     lines.extend(_render_step_reconciliation(state.get("execution_result")))
+
+    # 结果块（T-S8-3-6b，**degraded 必补的一处**）：四档派生的成功布尔里
+    # 「仅代码跑通」→ success=False → degraded，而那一档恰恰是"命令跑通了、
+    # 产物可能真写出来了、只是没达标"⇒ 块是用户看到结果的唯一通道，缺本节
+    # 等于在最需要它的形态里整节消失（架构 §5.8）。
+    lines.extend(_render_result_blocks(conclusion))
 
     # 降级原因 + 降级节点
     degraded_nodes = state.get("degraded_nodes") or []
