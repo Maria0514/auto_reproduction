@@ -2232,8 +2232,8 @@ graph TD
 > | 项 | 🔴 **现值（2026-11-06 现查）** | 🔴 **目标值（本工单定档，`T-S8-3-10` 对平）** | 增量逐条 |
 > |---|---|---|---|
 > | `EXPECTED_TERM_LABELS_N` | **44**（`tests/test_s708_user_text_guard.py:149`；比 §3.4 C 表记的 43 **多 1**，成因见下"偏差登记"） | **45** | `conclusion_level` **3 → 4**（`science`/`engineering`/`none` → 四档中文串，**净 +1**）；`report_form` 3 条**只换文案、条数不变（+0）**；`error_category` **本批零改动**（`no_verifiable_output` 已于 `T-S8-2-3` 入表） |
-> | `EXPECTED_CONSTANTS_N` | **18**（`:150`） | **51** | **+2** `execution._NO_VERIFIABLE_OUTPUT_SUMMARY_LEAD` / `_NO_VERIFIABLE_OUTPUT_FIX_HINT`（批次 2 已提、未进表）｜**+1** `execution._NO_METRICS_EARLY_STOP_SUMMARY`（P-S8-8 遗留，现查仍是活的生产者：`:3669` 早停中断面板）｜**+13** `execution._EV_REASON_*`（`T-S8-2-5` 验钞不成立原因，已上磁盘数出 13 条）｜**+3** `execution._VERDICT_*`（`T-S8-2-6` 逐条回验三态）｜**+13** 本批 `reporting.py` 新增（见 ③）｜**+1** `ui.pages.result_report._NO_RESULT_BLOCKS_NOTE`（见 ③） |
-> | `EXPECTED_N` | **62**（`= 44 + 18`） | **96**（`= 45 + 51`） | 上两行之和 |
+> | `EXPECTED_CONSTANTS_N` | **18**（`:150`） | ~~**51**~~ ⇒ 🔴 **`62`（实施期实算，2026-11-06）**：定档时的 51 是**开工前**按"新节需要多少条文案"估的，实施期又长出 **11 条**——5 条四档横幅（`_LEVEL_BANNER_*`）、4 条结果节文案（caveats 引出语 / 预算截断 / 物证标签 / 回验表头）、1 条结果页核验边界说明、1 条"物证未通过核验"标注。**逐条见 `T-S8-3-10` 的守门账目表**，不是凑数 | **+2** `execution._NO_VERIFIABLE_OUTPUT_SUMMARY_LEAD` / `_NO_VERIFIABLE_OUTPUT_FIX_HINT`（批次 2 已提、未进表）｜**+1** `execution._NO_METRICS_EARLY_STOP_SUMMARY`（P-S8-8 遗留，现查仍是活的生产者：`:3669` 早停中断面板）｜**+13** `execution._EV_REASON_*`（`T-S8-2-5` 验钞不成立原因，已上磁盘数出 13 条）｜**+3** `execution._VERDICT_*`（`T-S8-2-6` 逐条回验三态）｜**+13** 本批 `reporting.py` 新增（见 ③）｜**+1** `ui.pages.result_report._NO_RESULT_BLOCKS_NOTE`（见 ③） |
+> | `EXPECTED_N` | **62**（`= 44 + 18`） | ~~**96**~~ ⇒ 🔴 **`107`**（`= 45 + 62`，实施期实算） | 上两行之和 |
 >
 > > 🔴 **偏差登记（本批第 1 条，`P-S8-68`）**：§3.4 C 表 `:525` / `:529` 记 `EXPECTED_TERM_LABELS_N = 43`、`T-S8-3-1` 正文 `:2202` 同样记 43 —— **现查是 44**。成因：`T-S8-2-3` 新增 `error_category:no_verifiable_output` 文案（`ui/term_map.py:74`）时，`P-S8-49` 只订正了 C 表"目标值"栏的增量来源（`error_category 14 → 15`），**没有同批把"现值"栏 43 → 44**，而 C 表 `:534` 自己写着"凡有批次改动守门计数，本表现值列必须同批跟改"。⇒ **现值栏已就地订正**（本表 + `:2202`）。**目标值 45 不受影响**（45 = 44 − 3 + 4）。
 >
