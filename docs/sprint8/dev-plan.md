@@ -2660,14 +2660,36 @@ graph TD
 5. **为什么不把审计结果塞进 state 让两边共读**（架构 §5.6(B) 末段，须进交接文档）：那会**突破 Q-S8-02 的状态契约新增上限**（两处已被 `conclusion` 与 `success_criteria` 占满）。`audit_code_dir` 是**同一目录 → 同一结果的确定性纯函数**，且最后一次 execution 之后不再有 coding 改代码（路由：成功 → reporting）⇒ **两次独立调用结果必然一致**。代价是每回合多一次 AST 扫描（纯本地、无 LLM、无配额），可接受（AR-S8-06 **登记不治**）。
 
 **自测检查点**：
-- [ ] **CP-3.7-1** `hits` 非空 → payload 含 `code_audit_findings`（含 rule / file / line / snippet 四字段）
-- [ ] **CP-3.7-2（AC-S8-17②）★** 审计结果**确实进了 agent 上下文**
-- [ ] **CP-3.7-3** ★**字节零扰动**：clean / 未审计（目录不存在）/ hits 为空 **三形态**下 payload 与基线**逐字节相同**
-- [ ] **CP-3.7-4** ★**directive 措辞正负两向**：**正向**含"命中不等于造假" + "把论文报告值写进代码做对照是正当写法，会命中本项"；🔴 **负向**不含任何"怎么写才不被命中"的规避教学
-- [ ] **CP-3.7-5** ★**系统提示词主体逐字节未改**（哈希与 T-S8-2-9 换发后的新基线**一致**，证明本任务没有触发第二次换发）
-- [ ] **CP-3.7-6** ★**异常不阻断**：`audit_code_dir` 抛异常 → WARNING 已打 + 视同未审计 + **节点继续跑完**
-- [ ] **CP-3.7-7** `snippet` 已过 `mask_value`（构造含哨兵 token 的代码 → payload 里被打码）
-- [ ] **CP-3.7-8 验红**：①去掉 try/except → CP-3.7-6 红；②改成无条件注入 → CP-3.7-3 红；③把 directive 塞进 system prompt 主体 → CP-3.7-5 红
+- [x] **CP-3.7-1** `hits` 非空 → payload 含 `code_audit_findings`（含 rule / file / line / snippet 四字段）
+- [x] **CP-3.7-2（AC-S8-17②）★** 审计结果**确实进了 agent 上下文**
+- [x] **CP-3.7-3** ★**字节零扰动**：clean / 未审计（目录不存在）/ hits 为空 **三形态**下 payload 与基线**逐字节相同**
+- [x] **CP-3.7-4** ★**directive 措辞正负两向**：**正向**含"命中不等于造假" + "把论文报告值写进代码做对照是正当写法，会命中本项"；🔴 **负向**不含任何"怎么写才不被命中"的规避教学
+- [x] **CP-3.7-5** ★**系统提示词主体逐字节未改**（哈希与 T-S8-2-9 换发后的新基线**一致**，证明本任务没有触发第二次换发）
+- [x] **CP-3.7-6** ★**异常不阻断**：`audit_code_dir` 抛异常 → WARNING 已打 + 视同未审计 + **节点继续跑完**
+- [x] **CP-3.7-7** `snippet` 已过 `mask_value`（构造含哨兵 token 的代码 → payload 里被打码）
+- [x] **CP-3.7-8 验红**：①去掉 try/except → CP-3.7-6 红；②改成无条件注入 → CP-3.7-3 红；③把 directive 塞进 system prompt 主体 → CP-3.7-5 红
+
+> ### ✅ 交付记录（2026-11-06）
+>
+> **做了什么**（`core/nodes/execution.py`）
+> 1. **`_run_execution_agent` 在构造 context 之前**调 `audit_code_dir(work_dir)`（纯静态 AST、零 LLM、零网络、同输入同输出；目录不存在由它自身容忍），结果作为**第 4 个入参**传给 `_build_execution_agent_context`。
+> 2. `_build_execution_agent_context(state, work_dir, plan, code_audit=None)` —— 第四个形参**带默认值** ⇒ 既有调用与既有用例零改动。
+> 3. **非空才注入**：`hits` 非空 ⇒ `payload["code_audit_findings"]`（rule / file / line / snippet 四字段，snippet 已在审计内部过 `mask_value`）+ `payload["code_audit_directive"]`。**未审计 / clean / hits 空 三形态 payload 逐字节零扰动**。
+> 4. **异常兜底**：`try/except Exception` + `WARNING` + 视同未审计（`_code_audit = None`），**绝不阻断执行**。
+> 5. **directive 落在 payload 常量、不进系统提示词主体** ⇒ 不触发第二次 prompt 哈希换发（架构 §6.2④，本 Sprint 的那一次已在 `T-S8-2-9` 用掉）。措辞三条：命中不等于造假 / 点明"把论文报告值写进代码做对照"是正当写法且同样会命中 / 不写成规避教学。
+>
+> **验证（13 项正向 + 3 项验红，全绿）**
+> - `hits` 非空 ⇒ 四字段齐全且**真的进了 agent 上下文**（`json.dumps(context)` 里能看到规则名）；directive 同批注入。
+> - **字节零扰动四形态**：`clean=True` / `hits=[]` / `None` / 缺 `hits` 键 ⇒ payload 与基线逐字节相同（`sort_keys` 规范化后比对）。
+> - 措辞正负两向：含"命中不等于造假"、含"把论文报告值写进代码做对照…同样会命中"；不含"怎么写才不""如何避免""规避""躲过"。
+> - **系统提示词主体里"审计"与 `code_audit` 零命中** ⇒ 未触发第二次换发（`test_sprint7_s710_exec_locality.py` 的 execution 哈希门同批跑过，绿）。
+> - 调用点被 try/except 兜住（`ast`：调用在 `Try` 内且其 handler 里有 `_code_audit = None` 兜底赋值）。
+> - **验红**：①去掉 try/except ⇒ 兜底断言红；②无条件注入空 findings ⇒ 字节零扰动红；③把 directive 塞进主体 ⇒ 主体零命中红。
+>
+> **⚠ 一处写"验红"时撞到的坑（如实登记）**：第一版兜底断言写成"某个 `Try` 祖先里有这个调用"—— `_run_execution_agent` 外层本来就有 try/except，**断言恒真、变异打不红**。改成"调用所在的 `Try` 其 handler 里必须有 `_code_audit = None` 兜底赋值"才真有牙。⇒ 又一条 `P-S8-43` 族实例：**静态断言的射程要写死到"哪一层"**。
+>
+> **回归**：`tests/test_sprint7_s710_exec_locality.py`（含 execution prompt 字节门）+ `test_sprint5_t32_reporting_audit.py` + `test_sprint5_t12_state.py` ⇒ **59 passed / 1 skipped**。全量口径见 `T-S8-3-10` 收口。**mypy 仍只有既有 1 条**。
+
 
 ### 任务 T-S8-3-8：🔴 `term_map` 四档换发 + **形态文案降级为纯结构描述（Maria 拍板 2，三落点）** + `error_category` +1
 

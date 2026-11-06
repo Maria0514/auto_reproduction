@@ -89,6 +89,7 @@ from core.nodes.coding import _FIX_NOTE_MAX_CHARS
 from core.react_base import _repair_truncated_json_prefix, create_react_subgraph
 from core.secrets_store import build_credential_env, load_all_secrets, mask_value
 from core import shell_tokens
+from core.honesty_audit import audit_code_dir
 from core.state import (
     ExecutionResult,
     FixLoopRecord,
@@ -133,6 +134,22 @@ _CREDENTIAL_DEGRADATIONS_DIRECTIVE: str = (
     "在所有步骤中，全程不得再向用户索要被拒绝的凭证；"
     "所有涉及该凭证的功能必须走模拟/mock 路径，并在报告中如实声明模拟范围。"
 )
+
+#: S8-09 裁定 2（`T-S8-3-7`）：审计发现的**解释性指令**，随 `code_audit_findings`
+#: 一起进 HumanMessage 动态通道（**不进系统提示词主体** ⇒ 不触发第二次 prompt 哈希
+#: 换发，架构 §6.2④「只换发一次」）。
+#: 🔴 措辞三条硬约束（R-S8-13 的直接对冲）：
+#:   ① 命中**不等于**造假，只是"若干写法，供你结合上下文判断"；
+#:   ② **点明**"把论文报告值写进代码做对照"是复现的正当写法、同样会命中本项 ——
+#:      不点明的话，agent 会把一条正当写法当成指控，进而**删掉对照代码**；
+#:   ③ **不得**写成"怎么写才不被审计命中"（PRD 非目标 5：本系统不做规避教学）。
+_CODE_AUDIT_FINDINGS_DIRECTIVE: str = (
+    "上面 code_audit_findings 是系统在你的复现代码里**静态扫描到的若干写法**，"
+    "仅供你结合上下文判断，**命中不等于造假**。其中「把论文报告值写进代码做对照」"
+    "是复现的正当写法，同样会命中本项；本项命中也**不影响结论档位**的判定。"
+    "如果你的实现确实有问题，请直接改掉相应写法；如果没有问题，继续你的工作即可。"
+)
+
 
 # S7-08（T-S7-5-8，架构 §18.1.2 落点 8 + §18.7(5)）：缩规模复现通用指令常量
 # （coding/execution 两侧值必须逐字节相同，由测试断言锁死防单边漂移）。
@@ -1341,6 +1358,7 @@ def _build_execution_agent_context(
     state: GlobalState,
     work_dir: str,
     plan: Optional[Dict[str, Any]],
+    code_audit: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """curated 动态上下文（HumanMessage 通道，json.dumps sort_keys 字节幂等）。
 
@@ -1446,6 +1464,29 @@ def _build_execution_agent_context(
     success_criteria = plan.get("success_criteria")
     if isinstance(success_criteria, str) and success_criteria.strip():
         payload["success_criteria"] = success_criteria
+
+    # S8-09 裁定 2（T-S8-3-7）：**审计发现作为证据输入**送给执行 agent。
+    # 审计从"降档开关"改为"证据输入"：命中项不再自动压档，而是让 agent 结合上下文
+    # 自己看（`_decide_conclusion` 完全不读它）。沿既有"非空才注入"范式：
+    # audit 为 None（未审计）/ clean（零命中）/ hits 为空 三形态下 payload 与
+    # 改前**逐字节相同**（CP-3.7-3）。
+    # 🔴 **不把审计结果塞进 state 让两边共读**（架构 §5.6(B)）：那会突破 Q-S8-02 的
+    # 状态契约上限；`audit_code_dir` 是同一目录→同一结果的确定性纯函数，报告环节
+    # 再跑一次必然一致（AR-S8-06 登记不治）。
+    if isinstance(code_audit, dict):
+        hits = code_audit.get("hits")
+        if isinstance(hits, list) and hits:
+            payload["code_audit_findings"] = [
+                {
+                    "rule": hit.get("rule"),
+                    "file": hit.get("file"),
+                    "line": hit.get("line"),
+                    "snippet": hit.get("snippet"),
+                }
+                for hit in hits
+                if isinstance(hit, dict)
+            ]
+            payload["code_audit_directive"] = _CODE_AUDIT_FINDINGS_DIRECTIVE
 
     return payload
 
@@ -1779,7 +1820,18 @@ def _run_execution_agent(
 
         # 装配项 2：消息装配（Prompt Cache 方案 A）。
         system_prompt = _build_execution_system_prompt()
-        context = _build_execution_agent_context(state, work_dir, plan)
+        # S8-09 裁定 2（T-S8-3-7）：审计在本轮**构造上下文之前**跑一次
+        # （纯静态 AST 扫描、零 LLM、零网络、同输入同输出；目录不存在由
+        # `audit_code_dir` 自身容忍）。🔴 异常一律吞掉 + WARNING + 视同未审计：
+        # 审计是**证据输入**，绝不能阻断执行（沿 `_persist_round_log` 的 R-S7-4 兜底）。
+        try:
+            _code_audit: Optional[Dict[str, Any]] = audit_code_dir(work_dir)
+        except Exception as exc:  # noqa: BLE001 — 审计失败不得阻断执行
+            logger.warning(
+                "[%s] 代码审计失败，按未审计继续执行（不阻断）：%s", NODE_NAME, exc
+            )
+            _code_audit = None
+        context = _build_execution_agent_context(state, work_dir, plan, _code_audit)
         initial_messages: List[BaseMessage] = [SystemMessage(content=system_prompt)]
         human_text = json.dumps(context, ensure_ascii=False, sort_keys=True, default=str)
         initial_messages.append(HumanMessage(content=human_text))
