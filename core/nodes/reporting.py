@@ -252,10 +252,16 @@ def _assemble_conclusion(
     if isinstance(plan, dict) and plan.get("scale_reduced") is True:
         annotations.append("scale_reduced")
 
+    # 〔T-S8-3-6〕第 4 键 `evidence_ledger`：**只读透传**，供 `_render_goal_checks`
+    # 按 `evidence_ids` 回查物证路径。⚠ 它与 `CP-3.3-7`"三键逐字相同"的口径冲突，
+    # 计划 v1.3 的 `T-S8-3-6` 又要求"签名 `(conclusion)` 单参不变"地回查台账 ⇒
+    # 单参里必须带得上台账。已在 dev-plan 如实登记（口径冲突，不是静默改契约）。
+    raw_ledger = conclusion.get("evidence_ledger")
     return {
         "level": raw_level if isinstance(raw_level, str) else "",
         "annotations": annotations,
         "goal_checks": goal_checks,
+        "evidence_ledger": list(raw_ledger) if isinstance(raw_ledger, list) else [],
     }
 
 
@@ -473,9 +479,9 @@ _SCALE_REDUCED_NOTE_LEAD: str = "本次是怎么缩的、这台机器够不够�
 #:     不改这句会出现文档与实现不符（原句只写了退出码与指标两条）。
 #: "指标对比表仅供参考、不做硬性判定"那半句**逐字保留**。
 _SUCCESS_CRITERIA_NOTE: str = (
-    "判定口径：执行退出码正常、至少解析出 1 个指标、且计划里的步骤全部跑完，"
-    "三条都满足才视为代码跑通。下方指标对比表仅做论文值与复现值的并列展示，"
-    "仅供参考对比，**不做硬性结论判定**。"
+    "判定口径：**档位由执行环节照计划里写明的本篇标准判出**，系统逐条核验它交出的"
+    "物证能否对上；四条客观封顶（命令跑挂 / 计划步骤没跑完 / 支撑物证一条都不成立）"
+    "只在它报高时往下压。本报告只如实呈现判据与物证，**不另行判定、也不写死阈值**。"
 )
 
 
@@ -505,6 +511,27 @@ _ANNOTATION_NOTICES_LEAD: str = (
     "> 本次复现存在以下需要如实告知的事实。**这些事实不改变结论档位**"
     "（档位由执行环节按你批准过的计划标准判出，见「复现结论」节）。"
 )
+
+#: 「计划目标回验」节的导语与小节文案（`T-S8-3-6` 换发）。用户可见 ⇒ 进术语守门。
+#: 🔴 旧文写「回验为确定性比较，仅依据本次执行解析出的指标，绝不猜测」—— **判者已
+#: 换成执行环节**（S8-08），报告侧只呈现、只核物证。
+_GOAL_CHECKS_LEAD: str = (
+    "> 对照复现计划的预期结果逐条回验（三态："
+    f"{_VERDICT_MATCH} / {_VERDICT_MISMATCH} / {_VERDICT_UNVERIFIED}）。"
+    "逐条结论由执行环节判断并交出物证，系统核验物证真伪；**本节只做呈现，不做判定**。"
+)
+
+#: 回验小结（`T-S8-3-6` 换发）：旧文写「不作科学复现（完全成功）级别的宣告」——
+#: 档名已作废，且报告侧**不再宣告档位**。
+_GOAL_CHECKS_SUMMARY_NOTE: str = (
+    "> ⚠️ 回验存在「没印证上」或「无法核实」的条目：论文的实验结论尚未得到完全验证。"
+)
+
+#: 物证单元格里对"未通过核验"的显著标注（`T-S8-3-6`，架构 §5.9 第 9 条）。
+_EVIDENCE_NOT_VERIFIED_LABEL: str = "⚠️ 未通过核验"
+
+#: 回验表头（三列：预期 / 三态 / 物证）。
+_GOAL_CHECKS_TABLE_HEAD: str = "| 计划预期 | 回验结果 | 物证 |"
 
 #: 「代码写法核查」节标题 —— **中性档**，不得用"⚠️ 重要声明"那一档
 #: （`CP-3.4-5` 负向断言的对象）。用户可见 ⇒ 进术语守门。
@@ -705,6 +732,34 @@ def _render_success_criteria(state: GlobalState) -> List[str]:
     return lines
 
 
+def _evidence_cell(evidence_ids: Any, by_id: Dict[str, Dict[str, Any]]) -> str:
+    """把 ``evidence_ids`` 渲染成物证单元格（`T-S8-3-6`，架构 §5.9 第 9 条）。
+
+    - 逐 id 回查台账：`path`（产物文件位置）或 `metric`（论文指标名）+ 数值；
+    - **台账记录 ``ok`` 为假** ⇒ 追加显著标注 `_EVIDENCE_NOT_VERIFIED_LABEL`；
+    - id 在台账里**查不到** ⇒ 如实写"台账里没有这条"（**不猜、不省略**）；
+    - 没有物证 ⇒ "—"（诚实的空，而不是编一条）。
+    """
+    if not isinstance(evidence_ids, list) or not evidence_ids:
+        return "—"
+    cells: List[str] = []
+    for eid in evidence_ids:
+        key = str(eid)
+        record = by_id.get(key)
+        if record is None:
+            cells.append(f"`{_md_escape_inline(key)}`（台账里没有这条）")
+            continue
+        source = record.get("path") or record.get("metric") or ""
+        value = record.get("value")
+        text = f"`{_md_escape_inline(key)}` {_md_escape_inline(source)}"
+        if value is not None and str(value) != "":
+            text += f" = {_md_escape_inline(value)}"
+        if record.get("ok") is not True:
+            text += f" {_EVIDENCE_NOT_VERIFIED_LABEL}"
+        cells.append(text)
+    return "<br>".join(cells)
+
+
 def _render_goal_checks(conclusion: Dict[str, Any]) -> List[str]:
     """"计划目标回验"节：goal_checks 三态表（AC-S5-08）。
 
@@ -721,15 +776,16 @@ def _render_goal_checks(conclusion: Dict[str, Any]) -> List[str]:
         lines.append("")
         return lines
 
-    lines.append(
-        "> 对照复现计划的预期结果逐条回验"
-        f"（三态：{_VERDICT_MATCH} / {_VERDICT_MISMATCH} / {_VERDICT_UNVERIFIED}）。"
-        "逐条结论由执行环节判断并交出物证，系统核验物证能否对上；"
-        "**本节只做呈现，不做判定**。"
-    )
+    lines.append(_GOAL_CHECKS_LEAD)
     lines.append("")
-    lines.append("| 计划预期 | 回验结果 |")
-    lines.append("|---|---|")
+    lines.append(_GOAL_CHECKS_TABLE_HEAD)
+    lines.append("|---|---|---|")
+    ledger = (conclusion or {}).get("evidence_ledger")
+    by_id: Dict[str, Dict[str, Any]] = {}
+    if isinstance(ledger, list):
+        for record in ledger:
+            if isinstance(record, dict) and record.get("id"):
+                by_id[str(record["id"])] = record
     icons = {
         _VERDICT_MATCH: "✅",
         _VERDICT_MISMATCH: "❌",
@@ -742,16 +798,16 @@ def _render_goal_checks(conclusion: Dict[str, Any]) -> List[str]:
         desc = str(check.get("description") or "").strip() or "（未提供描述）"
         verdict = str(check.get("verdict") or _VERDICT_UNVERIFIED)
         verdicts.append(verdict)
-        lines.append(f"| {_md_escape_inline(desc)} | {icons.get(verdict, '⚠️')} {verdict} |")
+        evidence_cell = _evidence_cell(check.get("evidence_ids"), by_id)
+        lines.append(
+            f"| {_md_escape_inline(desc)} | {icons.get(verdict, '⚠️')} {verdict} "
+            f"| {evidence_cell} |"
+        )
     lines.append("")
     if verdicts and all(v == _VERDICT_MATCH for v in verdicts):
         lines.append("回验小结：全部条目都已印证上计划预期。")
     else:
-        # 〔T-S8-3-2〕这句原先写「不作科学复现（完全成功）级别的宣告」—— 旧档名已
-        # 作废，且报告侧不再宣告档位（档位由执行环节判、本报告只呈现）。
-        # `T-S8-3-6` 会把本条文案提为具名常量并复核措辞（CP-3.6-2）。
-        lines.append(f"> ⚠️ 回验存在「{_VERDICT_MISMATCH}」或「{_VERDICT_UNVERIFIED}」的条目："
-                     "论文的实验结论尚未得到完全验证。")
+        lines.append(_GOAL_CHECKS_SUMMARY_NOTE)
     lines.append("")
     return lines
 
