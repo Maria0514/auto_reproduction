@@ -33,8 +33,9 @@ sp5 渲染改造（T-S5-3-4，S5-04/05/06/10，架构 §7.4/§7.5/§7.6/§7.10�
       "重要声明"节（simulation → notice 原文 + 审计 hits 证据表；credential_degraded
       → 降级凭证清单，purpose 中文说明查 plan.required_credentials；
       incomplete_execution → 截断/缺步声明）。
-    - **计划目标回验节（AC-S5-08）**：goal_checks 三态表（符合/不符/未验证），存在
-      不符/未验证 → 明示不作科学复现级别宣告。
+    - **计划目标回验节（AC-S5-08）**：goal_checks 三态表（印证上了 / 没印证上 /
+      无法核实，`T-S8-3-2` 起换发），存在「没印证上 / 无法核实」→ 如实说明论文实验
+      结论尚未得到完全验证。
     - **步骤对账节（AC-S5-10）**："已完成 N/M 步" + 未执行清单 + budget_truncated
       截断声明；attribution_unavailable=True 时不做未执行统计、如实列原始命令清单
       （红线：禁"0 步未执行"式误导）。
@@ -64,7 +65,6 @@ sp7 渲染增量（S7-08，T-S7-5-9，架构 sp7 §18.1.2 落点 7/9 + §18.7(6)
 from __future__ import annotations
 
 import logging
-import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -122,123 +122,53 @@ def _is_code_only(state: GlobalState) -> bool:
 # ---------------------------------------------------------------------------
 
 # goal_checks 三态字面量（AC-S5-08；不建 Enum，T-S5-3-4 渲染直接复用）。
-_VERDICT_MATCH = "符合"
-_VERDICT_MISMATCH = "不符"
-_VERDICT_UNVERIFIED = "未验证"
+_VERDICT_MATCH = "印证上了"
+_VERDICT_MISMATCH = "没印证上"
+_VERDICT_UNVERIFIED = "无法核实"
 
-
-def _normalize_group_key(name: Any) -> str:
-    """组名/指标名归一化：小写 + 非字母数字压成下划线（"baselines/no_skill" →
-    "baselines_no_skill"），供确定性子串匹配。"""
-    return re.sub(r"[^a-z0-9]+", "_", str(name).lower()).strip("_")
-
-
-def _match_metrics_group(target: str, metrics_groups: Dict[str, Any]) -> Optional[str]:
-    """在 metrics_groups 中按归一化名匹配 trend 组名（架构 §7.4）。
-
-    匹配顺序（确定性，按组名排序遍历）：
-        1. 归一化精确匹配，唯一命中 → 返回；
-        2. 归一化子串匹配（双向包含），唯一命中 → 返回；
-        3. 零命中或歧义（多命中）→ None（保守失配，回验判"未验证"）。
-    """
-    norm_target = _normalize_group_key(target)
-    if not norm_target:
-        return None
-    names = sorted(str(n) for n in metrics_groups.keys())
-    exact = [n for n in names if _normalize_group_key(n) == norm_target]
-    if exact:
-        return exact[0] if len(exact) == 1 else None
-    fuzzy = [
-        n
-        for n in names
-        if norm_target in _normalize_group_key(n)
-        or _normalize_group_key(n) in norm_target
-    ]
-    return fuzzy[0] if len(fuzzy) == 1 else None
-
-
-def _lookup_metric_value(fields: Any, metric: str) -> Optional[float]:
-    """从组内顶层字段取数值指标（精确键优先，归一化键相等兜底）。
-
-    仅接受 int/float（bool 排除）；取不到 / 非数值 → None（回验判"未验证"）。
-    """
-    if not isinstance(fields, dict):
-        return None
-    value: Any = fields.get(metric)
-    if value is None:
-        norm_metric = _normalize_group_key(metric)
-        for key in sorted(str(k) for k in fields.keys()):
-            if _normalize_group_key(key) == norm_metric:
-                value = fields[key]
-                break
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return float(value)
-
-
-def _verify_trend(trend: Dict[str, Any], metrics_groups: Dict[str, Any]) -> str:
-    """对单条 trend（{"metric","greater","lesser"}）做确定性相对比较。
-
-    三态：greater 组指标 > lesser 组指标 → "符合"；两组均取到值但不满足 → "不符"；
-    组名失配 / 歧义 / 同组 / 指标缺失或非数值 → "未验证"（保守）。
-    """
-    metric = str(trend.get("metric") or "").strip()
-    greater = str(trend.get("greater") or "").strip()
-    lesser = str(trend.get("lesser") or "").strip()
-    if not (metric and greater and lesser and metrics_groups):
-        return _VERDICT_UNVERIFIED
-    greater_name = _match_metrics_group(greater, metrics_groups)
-    lesser_name = _match_metrics_group(lesser, metrics_groups)
-    if greater_name is None or lesser_name is None or greater_name == lesser_name:
-        return _VERDICT_UNVERIFIED
-    greater_val = _lookup_metric_value(metrics_groups.get(greater_name), metric)
-    lesser_val = _lookup_metric_value(metrics_groups.get(lesser_name), metric)
-    if greater_val is None or lesser_val is None:
-        return _VERDICT_UNVERIFIED
-    return _VERDICT_MATCH if greater_val > lesser_val else _VERDICT_MISMATCH
+#: 旧快照（``conclusion`` 缺失 / 旧 checkpoint）渲染时的**必印说明**（S8 起报告侧
+#: 不再自行判定，旧记录只能如实标注）——用户可见，进术语守门（T-S8-3-10）。
+_LEGACY_CONCLUSION_NOTE: str = "（本次结论来自旧版本记录，未做逐条核实）"
 
 
 def _verify_expected_results(
     expected_results: Any,
     exec_result: Optional[Dict[str, Any]],
 ) -> List[Dict[str, str]]:
-    """计划定性预期逐条回验（AC-S5-08，纯确定性，绝不让 LLM 或猜测参与判定）。
+    """计划定性预期逐条回验 —— **S8 起只服务旧快照兼容读**（架构 §5.4）。
 
-    - 新 list 形态（S5-05）：带 trend 结构条目用 ``exec_result.metrics_groups``
-      确定性比较；纯文本条目（trend 缺失/None/畸形）一律"未验证"（诚实保守）；
-    - 旧 dict 形态（R-5 防御容忍，旧 checkpoint）：逐键降为"未验证"，不比较不崩；
-    - 其余形态（None / 非 dict 非 list）→ ``[]``。
+    ``T-S8-3-2`` 之后本函数**不做任何比较**：三个形态分支（dict / list / 其它）
+    照旧保留、条目**一律落「无法核实」**，并在描述后附上
+    ``_LEGACY_CONCLUSION_NOTE``（"本次结论来自旧版本记录，未做逐条核实"）。
+
+    🔴 **新快照路径根本不调本函数**：逐条结论由执行环节判、物证由系统核
+    （``_decide_conclusion``），报告侧只负责呈现（``T-S8-3-3`` 起由
+    ``_assemble_conclusion`` 从 ``execution_result.conclusion`` 直接取）。
+
+    🔴 **绝不为了让旧报告好看而在报告侧重新判定** —— 那正是"报告环节不再自行判定
+    档位"要禁的（架构 §5.1 / §5.2）。旧快照与新快照的差别**如实印在报告里**。
+
+    ``exec_result`` 形参保留只为兼容既有调用（本函数已不再读它）；旧 checkpoint
+    的 ``metrics_groups`` 早已随 ``T-S8-2-8`` 删除，读了也没有意义。
     """
-    result = exec_result if isinstance(exec_result, dict) else {}
-    metrics_groups = result.get("metrics_groups")
-    metrics_groups = metrics_groups if isinstance(metrics_groups, dict) else {}
-
     checks: List[Dict[str, str]] = []
 
     if isinstance(expected_results, dict):
-        for key, value in expected_results.items():
-            checks.append({
-                "description": f"{key} = {value}（旧形态数值预期，不做机验）",
-                "verdict": _VERDICT_UNVERIFIED,
-            })
+        items: List[Any] = [{"description": f"{key} = {value}"} for key, value in expected_results.items()]
+    elif isinstance(expected_results, list):
+        items = expected_results
+    else:
         return checks
 
-    if not isinstance(expected_results, list):
-        return checks
-
-    for entry in expected_results:
-        if not isinstance(entry, dict):
-            description = str(entry).strip() or "（空预期条目）"
-            checks.append({"description": description, "verdict": _VERDICT_UNVERIFIED})
-            continue
-        description = str(entry.get("description") or "").strip() or "（未提供描述）"
-        trend = entry.get("trend")
-        verdict = (
-            _verify_trend(trend, metrics_groups)
-            if isinstance(trend, dict)
-            else _VERDICT_UNVERIFIED
-        )
-        checks.append({"description": description, "verdict": verdict})
+    for entry in items:
+        if isinstance(entry, dict):
+            description = str(entry.get("description") or "").strip()
+        else:
+            description = str(entry).strip()
+        checks.append({
+            "description": f"{description or '（未提供描述）'}{_LEGACY_CONCLUSION_NOTE}",
+            "verdict": _VERDICT_UNVERIFIED,
+        })
     return checks
 
 
@@ -471,21 +401,6 @@ def _flatten_entries(label: str, value: Any, depth: int = 0) -> List[tuple]:
     return [(label, value)]
 
 
-def _flatten_mapping(mapping: Any) -> Dict[str, Any]:
-    """把顶层 dict 的每个键经 ``_flatten_entries`` 降维成扁平 ``标签 → 标量`` 映射。
-
-    非 dict（脏数据）→ ``{}``（防御容忍）；重复标签首见优先（确定性）。
-    """
-    flat: Dict[str, Any] = {}
-    if not isinstance(mapping, dict):
-        return flat
-    for key in mapping.keys():
-        for label, leaf in _flatten_entries(str(key), mapping[key]):
-            if label not in flat:
-                flat[label] = leaf
-    return flat
-
-
 def _parse_error_category(error_message: str) -> Optional[str]:
     """从 node_errors 的 error_message 解析 ``[error_category=...]`` 前缀（§2.3.2）。"""
     if not isinstance(error_message, str):
@@ -707,8 +622,9 @@ def _render_annotation_notices(
 def _render_goal_checks(conclusion: Dict[str, Any]) -> List[str]:
     """"计划目标回验"节：goal_checks 三态表（AC-S5-08）。
 
-    存在"不符/未验证"→ 明示整体结论不作科学复现（完全成功）级别宣告；
-    三态字面量复用模块常量（``_VERDICT_MATCH/_VERDICT_MISMATCH/_VERDICT_UNVERIFIED``）。
+    存在「没印证上 / 无法核实」→ 如实说明论文实验结论尚未得到完全验证；
+    三态字面量复用模块常量（``_VERDICT_MATCH/_VERDICT_MISMATCH/_VERDICT_UNVERIFIED``），
+    与执行环节 ``EXECUTION_OUTPUT_SCHEMA`` 的 ``verdict.enum`` 同源（CP-3.2-6）。
     """
     checks = (conclusion or {}).get("goal_checks") or []
     lines: List[str] = []
@@ -719,8 +635,12 @@ def _render_goal_checks(conclusion: Dict[str, Any]) -> List[str]:
         lines.append("")
         return lines
 
-    lines.append("> 对照复现计划的预期结果逐条回验（三态：符合 / 不符 / 未验证）。"
-                 "回验为确定性比较，仅依据本次执行解析出的指标，绝不猜测。")
+    lines.append(
+        "> 对照复现计划的预期结果逐条回验"
+        f"（三态：{_VERDICT_MATCH} / {_VERDICT_MISMATCH} / {_VERDICT_UNVERIFIED}）。"
+        "逐条结论由执行环节判断并交出物证，系统核验物证能否对上；"
+        "**本节只做呈现，不做判定**。"
+    )
     lines.append("")
     lines.append("| 计划预期 | 回验结果 |")
     lines.append("|---|---|")
@@ -739,12 +659,13 @@ def _render_goal_checks(conclusion: Dict[str, Any]) -> List[str]:
         lines.append(f"| {_md_escape_inline(desc)} | {icons.get(verdict, '⚠️')} {verdict} |")
     lines.append("")
     if verdicts and all(v == _VERDICT_MATCH for v in verdicts):
-        lines.append("回验小结：全部条目符合计划预期。")
+        lines.append("回验小结：全部条目都已印证上计划预期。")
     else:
-        # 注意措辞：engineering 报告全文禁"复现成功"字样（AC-S5-07），此处用
-        # "科学复现（完全成功）"表达同义且不触碰禁词。
-        lines.append("> ⚠️ 回验存在「不符」或「未验证」条目：论文实验结论未得到完全验证，"
-                     "整体结论不作科学复现（完全成功）级别的宣告。")
+        # 〔T-S8-3-2〕这句原先写「不作科学复现（完全成功）级别的宣告」—— 旧档名已
+        # 作废，且报告侧不再宣告档位（档位由执行环节判、本报告只呈现）。
+        # `T-S8-3-6` 会把本条文案提为具名常量并复核措辞（CP-3.6-2）。
+        lines.append(f"> ⚠️ 回验存在「{_VERDICT_MISMATCH}」或「{_VERDICT_UNVERIFIED}」的条目："
+                     "论文的实验结论尚未得到完全验证。")
     lines.append("")
     return lines
 
@@ -876,8 +797,9 @@ def _render_full_success(state: GlobalState, conclusion: Dict[str, Any]) -> List
     lines.extend(_render_goal_checks(conclusion))
     lines.extend(_render_step_reconciliation(exec_result))
 
-    # 指标对比表（baseline vs 复现值，仅对比不判定；多组按组展开）
-    lines.extend(_render_metrics_comparison(state, exec_result))
+    # 〔T-S8-3-2〕原「指标对比表」已随 `_render_metrics_comparison` 整体删除
+    # （代码预设表头 + agent 填格子）。结果由执行环节汇报的「结果块」承载，
+    # 渲染函数与调用点在同一批的 T-S8-3-6b 落地（架构 §5.9 第 1 条）。
 
     # artifact 清单
     artifacts = exec_result.get("artifacts") or []
@@ -925,86 +847,6 @@ def _render_environment_lines(env_info: Any) -> List[str]:
                 lines.append(f"    - `{_md_escape_inline(label)}`: {_fmt_metric_value(leaf)}")
         else:
             lines.append(f"    - `{_md_escape_inline(k)}`: {_md_escape_inline(value)}")
-    return lines
-
-
-def _comparison_table(
-    labels: List[str],
-    baseline_flat: Dict[str, Any],
-    repro_flat: Dict[str, Any],
-) -> List[str]:
-    """两列对比表（论文 baseline vs 本次复现值，AC-S5-09 无 expected 列）。"""
-    rows: List[str] = []
-    rows.append("| 指标 (Metric) | 论文 baseline | 本次复现值 |")
-    rows.append("|---|---|---|")
-    for label in labels:
-        rows.append(
-            f"| `{_md_escape_inline(label)}` "
-            f"| {_fmt_metric_value(baseline_flat.get(label))} "
-            f"| {_fmt_metric_value(repro_flat.get(label))} |"
-        )
-    return rows
-
-
-def _render_metrics_comparison(state: GlobalState, exec_result: Any) -> List[str]:
-    """指标对比：并列论文 baseline 与本次复现 metrics（仅展示不判定）。
-
-    sp5 T-S5-3-4（AC-S5-09/20）：
-        - 删"计划 expected"列（S5-05 定性化后计划不再有数值预期；旧 dict 形态
-          也不渲染 expected 列，防御容忍）；
-        - ``metrics_groups`` 非空 → 按组展开子表（组名 = 产物目录相对路径）；
-        - 嵌套指标值经 ``_flatten_entries`` 逐键行降维，无巨型 dict 字符串。
-    """
-    lines: List[str] = []
-    lines.append("## 指标对比")
-    lines.append("")
-
-    result = exec_result if isinstance(exec_result, dict) else {}
-    repro_flat = _flatten_mapping(result.get("metrics"))
-    metrics_groups = result.get("metrics_groups")
-    metrics_groups = metrics_groups if isinstance(metrics_groups, dict) else {}
-    analysis = state.get("paper_analysis") or {}
-    baseline = analysis.get("baseline_results") if isinstance(analysis, dict) else {}
-    baseline_flat = _flatten_mapping(baseline)
-
-    if not repro_flat and not baseline_flat and not metrics_groups:
-        lines.append("（无可对比指标：论文 baseline / 复现 metrics 均为空。）")
-        lines.append("")
-        return lines
-
-    lines.append("> 下表并列论文报告值（baseline）与本次复现值，仅供对比参考，"
-                 "**不做任何硬性结论**。")
-    lines.append("")
-
-    # 主实验表（指标名全集 = 复现 ∪ baseline，事实层指标名保留英文不翻译）。
-    main_labels: List[str] = list(repro_flat.keys())
-    for label in baseline_flat.keys():
-        if label not in main_labels:
-            main_labels.append(label)
-    if main_labels:
-        if metrics_groups:
-            lines.append("### 主实验指标")
-            lines.append("")
-        lines.extend(_comparison_table(main_labels, baseline_flat, repro_flat))
-        lines.append("")
-
-    # 多组展开（S5-10：组名 = summary.json 相对 outputs/ 的父目录路径）。
-    if metrics_groups:
-        lines.append("### 分组实验指标")
-        lines.append("")
-        lines.append("按执行产物解析出的实验分组逐组展示（组名为产物目录相对路径）：")
-        lines.append("")
-        for group_name in sorted(str(n) for n in metrics_groups.keys()):
-            group_flat = _flatten_mapping(metrics_groups.get(group_name))
-            lines.append(f"#### 组 `{_md_escape_inline(group_name)}`")
-            lines.append("")
-            if group_flat:
-                lines.extend(
-                    _comparison_table(list(group_flat.keys()), baseline_flat, group_flat)
-                )
-            else:
-                lines.append("（该组未解析出指标字段。）")
-            lines.append("")
     return lines
 
 

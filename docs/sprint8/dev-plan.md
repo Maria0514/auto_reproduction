@@ -2325,13 +2325,46 @@ graph TD
    - ⚠ 与 T-S8-2-9 落进 `EXECUTION_OUTPUT_SCHEMA` 的 `verdict` enum **必须逐字一致**（两处同源，本批要交叉断言）。
 
 **自测检查点**：
-- [ ] **CP-3.2-1（AC-S8-16④）** `_verify_trend` **已删除且无残留引用**（全仓 grep 零命中，含 `ui/`）；`_lookup_metric_value` / `_match_metrics_group` / `_normalize_group_key` 同
-- [ ] **CP-3.2-2** `_verify_expected_results` 退化：新快照路径**零调用**；旧快照路径调它且**全部落「无法核实」**
-- [ ] **CP-3.2-3** ★**旧快照如实标注**：旧 checkpoint 渲染出的报告含"来自旧版本记录、未做逐条核实"的说明，**不假装有结论**
-- [ ] **CP-3.2-4** 三个形态分支（dict / list / 其它）保留，防御读不崩
-- [ ] **CP-3.2-5** ★三态字面量已换发为新三态；**旧三态词（符合 / 不符 / 未验证）在 `reporting.py` 作为判定字面量零出现**（负向；⚠ 允许出现在"旧快照兼容"的**说明文字**里，人工区分）
-- [ ] **CP-3.2-6** ★**两处同源交叉断言**：`reporting._VERDICT_*` 三值与 `execution.EXECUTION_OUTPUT_SCHEMA` 里 `verdict` 的 `enum` **逐字相同**
-- [ ] **CP-3.2-7 验红**：①保留 `_verify_trend` → CP-3.2-1 红；②旧快照路径改成重新判定 → CP-3.2-2 红；③把 execution 侧 enum 改一个字 → CP-3.2-6 红
+- [x] **CP-3.2-1（AC-S8-16④）** `_verify_trend` **已删除且无残留引用**（全仓 grep 零命中，含 `ui/`）；`_lookup_metric_value` / `_match_metrics_group` / `_normalize_group_key` 同
+- [x] **CP-3.2-2** `_verify_expected_results` 退化：新快照路径**零调用**；旧快照路径调它且**全部落「无法核实」**
+- [x] **CP-3.2-3** ★**旧快照如实标注**：旧 checkpoint 渲染出的报告含"来自旧版本记录、未做逐条核实"的说明，**不假装有结论**
+- [x] **CP-3.2-4** 三个形态分支（dict / list / 其它）保留，防御读不崩
+- [x] **CP-3.2-5** ★三态字面量已换发为新三态；**旧三态词（符合 / 不符 / 未验证）在 `reporting.py` 作为判定字面量零出现**（负向；⚠ 允许出现在"旧快照兼容"的**说明文字**里，人工区分）
+- [x] **CP-3.2-6** ★**两处同源交叉断言**：`reporting._VERDICT_*` 三值与 `execution.EXECUTION_OUTPUT_SCHEMA` 里 `verdict` 的 `enum` **逐字相同**
+- [x] **CP-3.2-7 验红**：①保留 `_verify_trend` → CP-3.2-1 红；②旧快照路径改成重新判定 → CP-3.2-2 红；③把 execution 侧 enum 改一个字 → CP-3.2-6 红
+
+> ### ✅ 交付记录（2026-11-06）
+>
+> **做了什么**（`core/nodes/reporting.py`，**净 −201 / +36 行**）
+> 1. **七个函数整体删除**：`_normalize_group_key` / `_match_metrics_group` / `_lookup_metric_value` / `_verify_trend` / `_render_metrics_comparison` / `_comparison_table` / `_flatten_mapping`（连带上游的 `import re` 一并退场——已确认无其它 `re.*` 消费者）。
+> 2. **`_verify_expected_results` 退化为「旧快照兼容读」**：三个形态分支保留，条目**一律落「无法核实」**，并在描述后附 `_LEGACY_CONCLUSION_NOTE`（"本次结论来自旧版本记录，未做逐条核实"）。`exec_result` 形参**保留但不再读**（兼容既有调用）。
+> 3. **三态字面量换发**（常量名不动、只改取值）：`符合 / 不符 / 未验证` ⇒ **`印证上了 / 没印证上 / 无法核实`**，与 `EXECUTION_OUTPUT_SCHEMA` 的 `verdict.enum` 逐字相同。
+> 4. **`_render_full_success` 的调用点移除**（原 `:880` 调 `_render_metrics_comparison`），原位留一行注释指向 `T-S8-3-6b` 的换发。
+> 5. 🔴 **两处措辞随之订正**（不清掉就会在报告里印假话）：回验导语原写「回验为确定性比较，仅依据本次执行解析出的指标，绝不猜测」—— **比较已经不存在了**；回验小结原写「不作科学复现（完全成功）级别的宣告」—— **旧档名已作废、且报告侧不再宣告档位**。
+>
+> **新增具名常量 1 条**：`reporting._LEGACY_CONCLUSION_NOTE`（即 `T-S8-3-1` ③ 表补录的第 13 条；**定档 51 → 51 不变**，它本来就在 51 里）。
+>
+> **验证（三层）**
+> - **结构面**：七个名字在 `ast` 顶层定义集合里**零命中**；`_render_goal_checks` / `_render_report` 签名不变。
+> - **行为面**（5 组输入）：list / dict / `None` / 字符串 / 纯数字列表 ⇒ 所有条目 `verdict == 无法核实` 且描述带旧快照说明；旧快照整篇渲染含该说明，新快照（有 `conclusion`）**不印**该说明、正常印 `印证上了`。
+> - **验红（★ 全程零改动生产文件，变异做在内存副本上）**：①把 `_verify_trend` 塞回副本 ⇒ 结构面必红（`['_verify_trend']`）；②副本里把旧快照判定改成「印证上了」⇒ 行为面必红；③把 schema `enum` 改一个字 ⇒ 交叉断言必红。**三项都真红了**（不是"写了断言"）。
+>
+> **回归红面（本批预期，逐条归属）**：门控口径全量 **40 failed / 2622 passed / 31 skipped / 80 deselected / 7 xfailed**（2:58）。40 条**全部属计划内**，无一归不到：
+>
+> | 族 | 条数 | 成因（都属于本批要拆的东西） | 承接任务 |
+> |---|---|---|---|
+> | `test_sprint5_t33_conclusion.py` | 19 | 两级结论（`science`/`engineering`/`none`）+ `_verify_trend` 语义 | `T-S8-3-3`（判定段删除）+ `T-S8-3-10`（断言同步） |
+> | `test_sprint5_t34_report_render.py` | 7 | 「科学复现」措辞 / 旧三态渲染 / 三列对比表 | `T-S8-3-6` / `T-S8-3-6b` / `T-S8-3-10` |
+> | `test_sprint7_s708_reporting_scale.py` | 7 | `scale_reduced` 强制"不得评为科学复现"的断言（档位改由执行环节定） | `T-S8-3-3` / `T-S8-3-10` |
+> | `test_sprint3_c2.py` | 5 | 断言报告里存在 `论文 baseline / 本次复现值` 三列表头 | `T-S8-3-6b`（块渲染）+ `T-S8-3-10` |
+> | `test_sprint7_s708_downstream.py` | 2 | 同 `scale_reduced` 族 | `T-S8-3-3` / `T-S8-3-10` |
+> | `test_sprint5_t35_term_map.py` | 1 | 「科学复现」卡片 key 断言 | `T-S8-3-8` / `T-S8-3-9` |
+> | `test_sprint5_t52_regression_targets.py` | 1 | 冻结旧报告的措辞比对（本次导语/小结改词） | `T-S8-3-10` |
+>
+> **mypy（🔴 一条与本节无关的既有红，如实登记）**：`rm` 缓存后全仓 **1 个错误**：`core/graph.py:189 call-overload`（`StateGraph.add_node` 的 `_Node` 重载，根因是 LangGraph 1.2.16 的第三方类型信息）。
+> - **不是本批引入**：把 `reporting.py` 换回 `HEAD` 版再跑 mypy，**同样 1 个错误、同一行同一码**（已实测）。
+> - **与 `mypy.ini` 债务清单不符**：`:97` 记的是 `arg-type ×2 L189/191`，而现版本 mypy（2.4.0）报的是 **`call-overload`** ⇒ 那条压制**覆盖不到**它。属 `CP-4.3-7`（mypy 债务清单行号/错误码订正）的射程。
+> - ⇒ **登记为 `P-S8-69`（批内不修、`T-S8-3-10` 同批落盘 §15.0e）**；`CP-3.10-7` 的口径据此写成「**本批新增 mypy 错误 = 0**」+ 明列这条既有红。
 
 ### 任务 T-S8-3-3：`_determine_conclusion` → `_assemble_conclusion` + 判定段删除 + 🔴 **`result_report.py` import 跟改**
 
