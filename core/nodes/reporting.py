@@ -499,6 +499,28 @@ def _credential_purpose_map(state: GlobalState) -> Dict[str, str]:
     return mapping
 
 
+#: 声明块导语（`T-S8-3-4` 改写）：**旧文写「结论口径已据此降档」，而档位已不在报告
+#: 侧产生** ⇒ 那句是假话。现文如实说明"本节只知情、不改判"。用户可见 ⇒ 进术语守门。
+_ANNOTATION_NOTICES_LEAD: str = (
+    "> 本次复现存在以下需要如实告知的事实。**这些事实不改变结论档位**"
+    "（档位由执行环节按你批准过的计划标准判出，见「复现结论」节）。"
+)
+
+#: 「代码写法核查」节标题 —— **中性档**，不得用"⚠️ 重要声明"那一档
+#: （`CP-3.4-5` 负向断言的对象）。用户可见 ⇒ 进术语守门。
+_AUDIT_FINDINGS_HEADING: str = "## 代码写法核查（供参考）"
+
+#: 该节导语：三要点写死 —— **不影响档位**、**命中不等于造假**、**正当写法也会命中**。
+#: 🔴 措辞不得暗示"这是作弊"（PRD §4.9.2 第③条）：漏改会让用户看到一份
+#: "说自己作弊、却又判了复现成功"的自相矛盾报告。
+_AUDIT_FINDINGS_LEAD: str = (
+    "> 以下是系统在复现代码里扫描到的若干写法，**供你结合上下文判断**：\n"
+    "> - **命中不等于造假**：把论文报告值写进代码做对照，是复现的正当写法，"
+    "同样会命中本项；\n"
+    "> - 本节只是把发现如实摆出来，**不影响本次结论档位**。"
+)
+
+
 def _render_annotation_notices(
     state: GlobalState,
     conclusion: Dict[str, Any],
@@ -506,14 +528,18 @@ def _render_annotation_notices(
 ) -> List[str]:
     """正交标注声明块：任一标注 → 报告顶部显著声明（AC-S5-03 第③落点 / AC-S5-11/12）。
 
-    数据源（架构 §7.4）：simulation ← ``state["simulation_notice"]`` 原文 +
-    ``audit["hits"]`` 证据（snippet 已脱敏）；credential_degraded ←
+    数据源（架构 §7.4，**S8 裁定 2 之后**）：simulation ← 只由
+    ``state["simulation_notice"]`` 原文触发（**审计 hits 已移出本节**，见
+    `_render_audit_findings`）；credential_degraded ←
     ``exec_result["degraded_credentials"]``（purpose 中文说明查 plan）；
     incomplete_execution ← ``exec_result["step_reconciliation"]`` + ``budget_truncated``。
 
     S7-08 第 4 段（架构 sp7 §18.1.2 落点 9）：scale_reduced ←
     ``reproduction_plan["local_fit_note"]``（非空则原样附上，缺键 ≡ ""）。
     ``annotations`` 为空时本函数早退返回 ``[]`` ⇒ 标记为假时报告字节零扰动。
+
+    ⚠ ``audit`` 形参**保留但不再使用**（签名零改动）；审计内容改由
+    ``_render_audit_findings`` 独立成节渲染。
     """
     annotations = list((conclusion or {}).get("annotations") or [])
     if not annotations:
@@ -524,8 +550,7 @@ def _render_annotation_notices(
     lines: List[str] = []
     lines.append("## ⚠️ 重要声明")
     lines.append("")
-    lines.append("> 本次复现存在以下需要特别注意的事实，结论口径已据此降档"
-                 "（详见\"复现结论\"节）：")
+    lines.append(_ANNOTATION_NOTICES_LEAD)
     lines.append("")
 
     if "simulation" in annotations:
@@ -541,30 +566,9 @@ def _render_annotation_notices(
             for raw in str(notice).splitlines():
                 lines.append(f"> {raw}")
             lines.append("")
-        hits = audit.get("hits") if isinstance(audit, dict) else None
-        if hits:
-            lines.append("代码诚实性审计命中证据（片段已脱敏）：")
-            lines.append("")
-            lines.append("| 命中规则 | 文件 | 行号 | 证据片段 |")
-            lines.append("|---|---|---|---|")
-            for hit in hits:
-                if not isinstance(hit, dict):
-                    continue
-                rule = str(hit.get("rule") or "").strip()
-                label = _AUDIT_RULE_LABELS.get(rule)
-                if label:
-                    rule_cell = f"{label}（`{rule}`）"
-                elif rule:
-                    rule_cell = f"`{_md_escape_inline(rule)}`"
-                else:
-                    rule_cell = "—"
-                lines.append(
-                    f"| {rule_cell} "
-                    f"| `{_md_escape_inline(hit.get('file'))}` "
-                    f"| {_md_escape_inline(hit.get('line'))} "
-                    f"| {_md_escape_inline(hit.get('snippet'))} |"
-                )
-            lines.append("")
+        # 〔T-S8-3-4〕审计 hits 已从本节**移出**，独立成「代码写法核查」节
+        # （`_render_audit_findings`）：裁定 2 —— 审计从"降档开关"改为"证据输入"。
+        # 本节只留代码生成阶段的自述原文。
 
     if "credential_degraded" in annotations:
         lines.append("### 凭证降级")
@@ -616,6 +620,48 @@ def _render_annotation_notices(
                 lines.append(f"> {raw}")
             lines.append("")
 
+    return lines
+
+
+def _render_audit_findings(audit: Optional[Dict[str, Any]]) -> List[str]:
+    """「代码写法核查」独立成节（S8-09 裁定 2 的报告侧形态，`T-S8-3-4`）。
+
+    审计不再是"降档开关"，而是**证据输入**：命中进 agent 上下文（`T-S8-3-7`）+
+    在报告里单独一节如实摆出来。节内三句措辞是硬要求（见 `_AUDIT_FINDINGS_LEAD`）：
+    不影响档位 / 命中不等于造假 / 正当写法也会命中。
+
+    ``hits`` 为空或 ``audit`` 为 ``None`` ⇒ 返回 ``[]``（与
+    `_render_annotation_notices` 的零扰动早退同款：无命中时报告字节零扰动）。
+    """
+    hits = audit.get("hits") if isinstance(audit, dict) else None
+    if not hits:
+        return []
+
+    lines: List[str] = []
+    lines.append(_AUDIT_FINDINGS_HEADING)
+    lines.append("")
+    lines.append(_AUDIT_FINDINGS_LEAD)
+    lines.append("")
+    lines.append("| 命中规则 | 文件 | 行号 | 证据片段（已脱敏） |")
+    lines.append("|---|---|---|---|")
+    for hit in hits:
+        if not isinstance(hit, dict):
+            continue
+        rule = str(hit.get("rule") or "").strip()
+        label = _AUDIT_RULE_LABELS.get(rule)
+        if label:
+            rule_cell = f"{label}（`{rule}`）"
+        elif rule:
+            rule_cell = f"`{_md_escape_inline(rule)}`"
+        else:
+            rule_cell = "—"
+        lines.append(
+            f"| {rule_cell} "
+            f"| `{_md_escape_inline(hit.get('file'))}` "
+            f"| {_md_escape_inline(hit.get('line'))} "
+            f"| {_md_escape_inline(hit.get('snippet'))} |"
+        )
+    lines.append("")
     return lines
 
 
@@ -1029,6 +1075,8 @@ def _render_report(
     lines.extend(_header(state, form))
     # 正交标注声明块：任一标注 → 报告顶部显著声明（AC-S5-11，三形态一致）。
     lines.extend(_render_annotation_notices(state, conclusion, audit))
+    # 审计发现独立成节（裁定 2：证据输入，不影响档位）。无命中 ⇒ 零扰动早退。
+    lines.extend(_render_audit_findings(audit))
     if form == "full_success":
         lines.extend(_render_full_success(state, conclusion))
     elif form == "code_only":
