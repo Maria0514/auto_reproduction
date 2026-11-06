@@ -665,6 +665,46 @@ def _render_audit_findings(audit: Optional[Dict[str, Any]]) -> List[str]:
     return lines
 
 
+#: 成功标准节标题 / 导语（`T-S8-3-5`）。用户可见 ⇒ 进术语守门（`T-S8-3-10`）。
+#: 🔴 导语必须说明**这份标准来自用户审核批准过的复现计划**；**不得**写成
+#: "系统认为 / 系统判定标准" —— 那是把用户批准过的东西说成系统的，既不实、
+#: 又卸了责任链（架构 §5.7）。
+_SUCCESS_CRITERIA_HEADING: str = "## 本次复现采用的成功标准"
+_SUCCESS_CRITERIA_LEAD: str = (
+    "> 下面这段是**你审核批准过的复现计划**里写明的成功标准，按原文照登："
+    "不改写、不摘要、不截断。"
+)
+
+
+def _render_success_criteria(state: GlobalState) -> List[str]:
+    """报告展示本篇成功标准（架构 §5.7，`T-S8-3-5`）。
+
+    数据源 ``reproduction_plan["success_criteria"]``，**空 / 缺失 / 非字符串**
+    ⇒ 返回 ``[]``（整节不渲染，旧报告字节零扰动）。
+
+    🔴 **原文照登**：不摘要、不截断、不改写、不加省略号。它是**用户批准过的原文**，
+    任何二次加工都等于篡改判定依据。超长时逐行放进 Markdown 引用块。
+
+    🔴 **本函数不解析达标线**：不做条件分支 / 不提取阈值 / 不判断"是否达标" ——
+    `CP-3.5-5` 用 `ast` 静态断言这一点。它**也不进 `_assemble_conclusion`**：
+    那是"报告侧不判定"的物理边界。
+    """
+    plan = state.get("reproduction_plan")
+    criteria = plan.get("success_criteria") if isinstance(plan, dict) else None
+    if not isinstance(criteria, str) or not criteria.strip():
+        return []
+
+    lines: List[str] = []
+    lines.append(_SUCCESS_CRITERIA_HEADING)
+    lines.append("")
+    lines.append(_SUCCESS_CRITERIA_LEAD)
+    lines.append("")
+    for raw in criteria.splitlines():
+        lines.append(f"> {raw}")
+    lines.append("")
+    return lines
+
+
 def _render_goal_checks(conclusion: Dict[str, Any]) -> List[str]:
     """"计划目标回验"节：goal_checks 三态表（AC-S5-08）。
 
@@ -839,6 +879,11 @@ def _render_full_success(state: GlobalState, conclusion: Dict[str, Any]) -> List
     lines.append(f"> {_SUCCESS_CRITERIA_NOTE}")
     lines.append("")
 
+    # 本篇成功标准（T-S8-3-5，架构 §5.7）：**紧接档位之后、回验之前** ——
+    # 阅读顺序必须是"判了哪一档 → 按什么标准判的 → 逐条对照"；放到回验之后
+    # 就成了事后解释。
+    lines.extend(_render_success_criteria(state))
+
     # 计划目标回验（AC-S5-08）+ 步骤对账（AC-S5-10）
     lines.extend(_render_goal_checks(conclusion))
     lines.extend(_render_step_reconciliation(exec_result))
@@ -943,6 +988,10 @@ def _render_degraded(state: GlobalState, conclusion: Dict[str, Any]) -> List[str
     lines.append("> ⚠️ **未成功复现（降级）**：本次未能完成端到端复现，"
                  "系统保留了已生成的代码与产物供人工接管。")
     lines.append("")
+
+    # 本篇成功标准（T-S8-3-5）：降级路径同样要印 —— "按什么标准判的"在最需要
+    # 对照的那一档尤其重要。
+    lines.extend(_render_success_criteria(state))
 
     # 计划目标回验 + 步骤对账（S5-04/06，降级路径同样渲染）
     lines.extend(_render_goal_checks(conclusion))
