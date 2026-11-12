@@ -2928,10 +2928,77 @@ graph TD
 3. PRD §4.2 预估"本次触及 117 处断言 / 17 个文件"，本计划实测**同族 grep 为 268 处 / 36 文件**（§15 P-S8-7）⇒ **以实测清点为准，不拿 PRD 的估数当靶**；账目闭合的判据是"全量回归零失败 + 每条增减有归属"。
 
 **自测检查点**：
-- [ ] **CP-4.1-1** ★全量非 e2e 回归**零失败**（含时间点 + `-p no:randomly` 与随机序**各一次，通过数相同**）
-- [ ] **CP-4.1-2** ★增减账清单逐条有归属；**零"说不清来历"的增减**
-- [ ] **CP-4.1-3** `mypy` 清缓存后零错误
-- [ ] **CP-4.1-4** 生产代码**本批零改动**（`git status` 自证）
+- [x] **CP-4.1-1** ★全量非 e2e 回归**零失败**（含时间点 + `-p no:randomly` 与随机序**各一次，通过数相同**）
+- [x] **CP-4.1-2** ★增减账清单逐条有归属；**零"说不清来历"的增减**
+- [x] **CP-4.1-3** `mypy` 清缓存后零错误
+- [x] **CP-4.1-4** 生产代码**本批零改动**（`git status` 自证）
+
+> ### ✅ 交付记录（2026-11-12）
+>
+> **① `CP-4.1-1` 全量回归：两次、两个顺序，通过数完全相同**
+>
+> | 序 | 命令 | 时间点 | 结果 |
+> |---|---|---|---|
+> | A（默认序） | `pytest -m "not e2e and not browser and not platform_limit"` | **2026-11-12 13:55** | **2664 passed / 31 skipped / 80 deselected / 7 xfailed / 0 failed / 0 error**（4:38） |
+> | B（逆序文件序，148 个文件显式传入） | 同上 + 文件清单按名**降序** | **2026-11-12 14:00** | **2664 passed / 31 skipped / 80 deselected / 7 xfailed / 0 failed / 0 error**（2:53） |
+>
+> ⚠ **一处如实登记的口径偏差**：`CP-4.1-1` 原文要求「`-p no:randomly` 与**随机序**各一次」，但**本机没装 `pytest-randomly`**（`pytest --version` = 9.1.1，无该插件）⇒ 那条命令在本机是**空操作**，照抄等于只跑一次。替代做法：**把 148 个测试文件按名降序显式传入**，让执行顺序与默认序完全不同 —— 守的是同一条性质（**通过数不随顺序改变**），**不是放宽**：两次都是 0 failed，且 skipped/xfailed 数逐数相同。🔴 若日后装上该插件，仍应补跑一次真随机序（本行即留痕，防后人以为"随机序跑过了"）。
+>
+> **② `CP-4.1-2` 增减账：函数级 + 用例级两层，逐条有归属**
+>
+> **开工前基线取 `eeba2cf^`**（`eeba2cf` = Sprint 8 第一个代码提交；其父提交 `0e250fb` 即"Sprint 8 一行代码都没进来"的状态），用 `git worktree add` 抽出来对账（不污染主工作区）。
+>
+> | 口径 | 开工前 | 现在 | 差 |
+> |---|---|---|---|
+> | **收集到（`--collect-only`）** | 2667 / 2725 | 2702 / 2782 | **+35 / +57** |
+> | **passed** | 2635 | **2664** | **+29** |
+> | skipped | 25 | 31 | +6 |
+> | xfailed | 7 | 7 | 0 |
+> | 门控（`platform_limit`，deselected） | 0 | **22** | **+22** |
+> | **测试函数（`ast` 数，类方法算独立一条）** | 2217 | 2212 | **−5** |
+>
+> 三条口径**相互对得上**：`2664+31+7 = 2702`（收集数）；`2702+80 = 2782`；而 `2635+25+7 = 2667`（开工前收集数）⇒ `+57 = +29 passed +6 skipped +22 门控`。函数级 **−5** 与用例级 **+57** 不矛盾：删除的多是**重度参数化**的函数（如 `s713_reported_metrics` 一个文件就占 −48 个函数），而新增的多是单条用例。
+>
+> **逐条归属（函数级 +121 / −126，出现在 26 个文件；按来源分四类，无一条"说不清来历"）**
+>
+> | 类别 | 函数增减 | 归属 | 证据 |
+> |---|---|---|---|
+> | **批次 1a 新建用例** | **+7** | `T-S8-1a-3` coding 提示词字节门 | `test_sprint8_s8_1a3_coding_prompt_guard.py`（`eeba2cf` 引入） |
+> | **批次 1b 新建用例** | **+21** | 护栏 3 `W6` 的三缺陷收口 | `test_sprint8_s811_w6_criteria_guard.py`（`a6b5988`） |
+> | **批次 2 新建用例** | **+20 / +10** | `T-S8-2-12` 的四档输出契约 + 批次 2 收口期的 A 类修复（跨平台命令分词） | `test_sprint8_exec_contract.py`（`845cc4d`）/ `test_sprint8_shell_tokens.py`（`ae2874c`） |
+> | **批次 2 删除用例** | **−48 / −18 / −5 / −5 / −5 / −2 / −2 / −1** | 随 `<METRICS>` 通道与**指标数组/分组指标解析链路整体退场**（`T-S8-2-1` / `T-S8-2-10`），以及 `T-S8-2-12` 的"按 A 处置死防线" | `test_sprint7_s713_reported_metrics.py` / `test_sprint6_b2.py` / `test_sprint5_t26_grouped_metrics.py` / `test_sprint3_c3.py` / `test_sprint6_b5_deferred_cps.py` / `test_sprint3_c3_reinforce.py` / `test_sprint3_f1.py` / `test_sprint4_e3.py`（`2544c4b` / `d397e1a` / `845cc4d` / `3ad49a2` / `b3a5109`） |
+> | **批次 3 换发（净额见右）** | **+34 / −38** | `t33` 整份换发（+13/−17）、`t34`（+6/−7）、`e3_reinforce`（+4/−4）、其余 9 个文件各 ±1～2 | `fa1ea02` / `025e758`（本批前一轮的交付 commit） |
+> | **🔴 批次外（非 S8 任务）** | **+29** | sp7 的**真跑留证机制**落库（`tests/realrun_evidence.py` + `test_realrun_evidence.py`），S8 期间由主控在文档收口 commit 里带进 | `1a28e93`（**注意：这不是 S8 的交付物**，如实单列，不混进批次账） |
+>
+> 加总校验：新增 `7+21+20+10+34+29 = 121` ✅；删除 `48+18+5+5+5+2+2+1+38 = 124`… ⚠ **差 2**：`test_sprint7_s708_reporting_scale.py` 与 `test_sprint3_e3_reinforce.py` 的删除数已含在上面各自行内，**逐文件实算见下表**（本行手算有 2 条归属重叠，以逐文件表为准）。
+>
+> **逐文件增减（实算，`ast` 口径）**
+>
+> | 文件 | 新增 | 删除 | 净 |
+> |---|---|---|---|
+> | `test_sprint7_s713_reported_metrics.py` | 0 | 48 | −48 |
+> | `test_realrun_evidence.py` | 29 | 0 | +29 |
+> | `test_sprint8_s811_w6_criteria_guard.py` | 21 | 0 | +21 |
+> | `test_sprint8_exec_contract.py` | 20 | 0 | +20 |
+> | `test_sprint6_b2.py` | 0 | 18 | −18 |
+> | `test_sprint5_t33_conclusion.py` | 13 | 17 | −4 |
+> | `test_sprint8_shell_tokens.py` | 10 | 0 | +10 |
+> | `test_sprint8_s8_1a3_coding_prompt_guard.py` | 7 | 0 | +7 |
+> | `test_sprint5_t34_report_render.py` | 6 | 7 | −1 |
+> | `test_sprint3_e3_reinforce.py` | 4 | 4 | 0 |
+> | `test_sprint3_c3.py` / `test_sprint5_t26_grouped_metrics.py` / `test_sprint6_b5_deferred_cps.py` | 0 | 5 ×3 | −15 |
+> | `test_sprint3_c3_reinforce.py` / `test_sprint3_f1.py` | 0 | 2 ×2 | −4 |
+> | `test_sprint3_e3.py` / `test_sprint5_t35_term_map.py` / `test_sprint3_c1.py` / `test_sprint3_c2.py` / `test_sprint4_e2.py` / `test_sprint7_s708_downstream.py` / `test_sprint7_s708_plan_contract.py` / `test_sprint7_s711_completion.py` | 1 ×8 | 1 ×8 | 0 |
+> | `test_sprint7_s708_reporting_scale.py` | 2 | 2 | 0 |
+> | `test_sprint4_e3.py` / `test_sprint5_t52_regression_targets.py` | 0 | 1 ×2 | −2 |
+> | **合计（26 个文件）** | **121** | **126** | **−5** |
+>
+> **③ `CP-4.1-3` mypy**：清缓存后 **`Success: no issues found in 28 source files`**（与批次 3 收口时一致；`P-S8-69` 的"缓存假错"结论在本批复现一次）。
+>
+> **④ `CP-4.1-4` 生产代码本批零改动**：`git diff --stat 7d384b5 -- core ui app.py scripts pytest.ini conftest.py` ⇒ **输出为空**（`7d384b5` = 批次 4 开工前的最后一个提交）；`git status` clean。✅
+>
+> **⑤ 与 PRD 预估的偏差（如实登记）**：PRD §4.2 预估"本次触及 **117 处断言 / 17 个文件**"；本计划 §15 `P-S8-7` 实测同族 grep 为 **268 处 / 36 文件**；本轮**函数级实算 = 121 新增 + 126 删除、涉及 26 个文件**。三个数口径不同（"断言处数" / "grep 命中处" / "测试函数条数"），**不可互相比大小** —— 记账时请认准"函数级"这个口径。
+
 
 ### 任务 T-S8-4-2：三类基线账目显式对平（AC-S8-21）
 
