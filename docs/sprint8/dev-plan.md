@@ -3134,6 +3134,42 @@ graph TD
 > 🔴 **顺带完成一次真正的收紧（ratchet，"只准往严了走"）**：`core.nodes.execution` 的 `disable_error_code` 里**删掉了 `call-overload`** —— 实测摘掉后**零错误**，说明该压制已无对象。（`docs/TODO.md` 里那条"债务清单只准往严了走"的规矩，本轮真的走了一步，不只是订正行号。）
 > 订正后 `rm -rf .mypy_cache` 重跑：**`Success: no issues found in 28 source files`**（压制仍在的 7 / 6 处照旧被压住，不影响门）。
 >
+
+> ### ✅ 批次 4 补遗（2026-11-14，Maria「两个都要」）
+>
+> **背景**：批次 4 收口时 `handoff.md` §3 里留了两处待拍板：`AC-S8-10/11` 只有间接覆盖（🔶）、22 条 `platform_limit` 门控用例没在特权环境真跑过。Maria 2026-11-13 裁：**两个都要**。
+>
+> **① `AC-S8-10` / `AC-S8-11` 补独立正式用例** —— 新增 **`tests/test_sprint8_ac10_11_conclusion_levels.py`（4 条）**：
+> | AC | 正向 | 反向（对照组） |
+> |---|---|---|
+> | **AC-S8-10** 部分复现可达 | 三条预期印证两条 ⇒ `level == 部分复现` | 只把"支撑档位的物证"换成不存在的文件 ⇒ `仅代码跑通`，且**与正向判出不同的档**（证明不是"agent 说什么就给什么"） |
+> | **AC-S8-11** 无对照组可达最高档 | 单组实验 + 达标线"与论文报告值对上" ⇒ `复现成功` | 只把验收值改坏（`0.123` vs 文件里的 `0.945`）⇒ 验钞不过 ⇒ 封顶③ 压到 `仅代码跑通` |
+>
+> 这 4 条**走真链路**：真的写 `summary.json`、真的跑 `_build_evidence_ledger`（七重验钞）、真的跑 `_decide_conclusion`，**零 mock、零 LLM、零配额**。⇒ `handoff.md` 矩阵里那两行 🔶 已改 ✅，**全表零 🔶**。
+>
+> **② 22 条平台门控用例：真跑 + 按证据销账（关键数字全在这里）**
+>
+> | 轮次 | 环境 | 结果 | 结论 |
+> |---|---|---|---|
+> | ① | 沙箱（受限令牌） | **14 failed + 8 errors** | 基线 |
+> | ② | 非沙箱（`danger-full-access`，**未改一行代码**） | **15 failed + 7 passed** | 7 条转绿；原 error 的 8 条里 4 条**变成断言红** |
+> | ③ | 非沙箱 + 给假 venv 补 `pyvenv.cfg` | **11 failed + 11 passed** | 那 4 条暴露真因：`exit_code=106 / No pyvenv.cfg file` |
+> | ④ | **沙箱**（夹具改成复制 launcher + `pyvenv.cfg`） | **8 passed** | ⇒ **8 条真销账**（不再依赖特权，已从门控移除） |
+>
+> 🔴 **这一轮最值钱的发现有两个**：
+> 1. **"提权"不等于"拿到特权"**：`danger-full-access` 下 `whoami /priv` 仍然**只有** `SeChangeNotifyPrivilege`，符号链接是靠**开发者模式**建出来的 —— 所以"在 CI 上会绿"这句话对**符号链接族**成立、对**权限位族**不成立（NTFS 根本不支持 POSIX mode）。
+> 2. **那 8 条当初进门控的原因写错了**：白名单原记"夹具先 symlink 一份 `.venv` 解释器 ⇒ `WinError 1314`"，只说对了一半 ——即便链接建出来，**假 venv 缺 `pyvenv.cfg`** 会让解释器直接 `exit 106`，**根本没跑到被测行为**。⇒ 修法：`shutil.copyfile(sys.executable, ...)` + 写 `pyvenv.cfg`（实测任何权限下 `rc=0`）。**8 条用例从此在本机默认可观测**，断言与用例一个没删、没改。
+>
+> **③ 剩下 14 条的重新定性**（逐族，全部**不是**本 Sprint 引入）：
+> 5 条 POSIX 权限位（**产品在 Windows 上的已知弱点**，NTFS 上永不绿）/ 4 条外部命令缺失（`git` 子进程，CI 上应绿）/ 2 条既有 checkpoint 库 `next` 语义（`R-S6-A3` 同族）/ 3 条符号链接逃逸拒绝（**已实测：非沙箱下 3 条全绿**，本机沙箱建不出链接）。
+> ⚠ **没有把这 14 条也删掉**：删了默认回归就从 0 红变 14 红 —— 门控保留、定性更新，这是本机能走到的终点。
+> 明细与可复现命令见 **`docs/sprint8/platform-red-whitelist.md` §9**。
+>
+> **④ 数字对平（可验算）**：全量门控口径 **`2676 passed / 31 skipped / 72 deselected / 7 xfailed / 0 failed / 0 error`**（6:39）。
+> `2676 = 2664 + 8（销账后并入默认回归）+ 4（新增 AC 用例）`；`deselected 80 → 72`（门控 22 → 14）—— **两处算术各自闭合**。
+> 门控条数自证：`-m platform_limit --collect-only` ⇒ **14/2786 collected**。
+>
+> **⑤ 红线自查**：删的是 **8 个 `platform_limit` 标记**（⇒ 这 8 条**从此每次回归都真跑**，是**加严不是放宽**）；**断言一条没删、没有 `skip` / `xfail` / `>=`**（`git diff` 新增行自查为 0）。
 > **⑧ 本批红线自查**：生产代码**零改动**（`git diff --stat 7d384b5 -- core ui app.py scripts` **输出为空**）；`mypy.ini` 的改动是**注释订正 + 一处收紧**，**没有新增任何 `disable_error_code`**（禁止反向新增，已核）。
 
   - **功能上不会红**（`disable_error_code` 是文件级、多压制不报错；`warn_unused_ignores = False`）⇒ **不会被任何收口门抓到**。

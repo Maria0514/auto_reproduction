@@ -34,6 +34,7 @@ from __future__ import annotations
 import importlib
 import json
 import logging
+import shutil
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -289,7 +290,24 @@ def real_subprocess_sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     venv_bin = work / ".venv" / "bin"
     venv_bin.mkdir(parents=True)
     python_link = venv_bin / "python"
-    python_link.symlink_to(sys.executable)
+    # 🔴〔S8 批次 4 / 平台门控销账〕**不再用符号链接**，改为复制 venv launcher：
+    # 符号链接要 `SeCreateSymbolicLinkPrivilege`（本机受限令牌没有 ⇒ 夹具直接建不出来），
+    # 而复制 + `pyvenv.cfg` 在**任何权限下**都能起（实测 rc=0）⇒ 这组用例从此在本机
+    # 默认可观测，不再需要 `platform_limit` 门控。
+    shutil.copyfile(sys.executable, python_link)
+    # 🔴〔S8 批次 4 / 平台门控销账时实测〕假 venv 必须**自带 `pyvenv.cfg`**：
+    # Windows 上被符号链接过去的解释器若找不到它，会直接 `exit 106`（stderr：
+    # `No pyvenv.cfg file`）——**根本没跑到被测行为**，断言就成了"环境红"而不是
+    # "行为红"。补上之后同一条用例在完整权限环境下真正转绿（见
+    # `docs/sprint8/platform-red-whitelist.md` §9 的实测记录）。
+    (work / ".venv" / "pyvenv.cfg").write_text(
+        "home = %s\ninclude-system-site-packages = true\nversion = %s\n" % (
+            Path(sys._base_executable).parent if hasattr(sys, "_base_executable")
+            else Path(sys.executable).parent,
+            sys.version.split()[0],
+        ),
+        encoding="utf-8",
+    )
     monkeypatch.setattr(local_venv, "WORKSPACE_DIR", ws)
 
     collector = execution_module._SandboxRunCollector()
@@ -385,7 +403,6 @@ def test_cp_8_1_3_ledger_count_is_unchanged_across_a_rejection(
     assert not any("train.log" in c for c in recorded), f"被拒命令留在了台账里：{recorded}"
 
 
-@pytest.mark.platform_limit  # 平台门控：夹具先 symlink 一份 venv 解释器（WinError 1314）
 def test_cp_8_1_3_rejected_redirect_creates_no_file(
     real_subprocess_sandbox: Dict[str, Any],
 ) -> None:
@@ -405,7 +422,6 @@ def test_cp_8_1_3_rejected_redirect_creates_no_file(
     assert real_subprocess_sandbox["collector"].step_ledger == []
 
 
-@pytest.mark.platform_limit  # 平台门控：夹具先 symlink 一份 venv 解释器（WinError 1314）
 def test_cp_8_1_3_harness_can_really_create_files(
     real_subprocess_sandbox: Dict[str, Any],
 ) -> None:
@@ -427,7 +443,6 @@ def test_cp_8_1_3_harness_can_really_create_files(
     assert (work / "probe_marker.txt").exists(), "夹具跑不动子进程 —— 上一条会空转"
 
 
-@pytest.mark.platform_limit  # 平台门控：夹具先 symlink 一份 venv 解释器（WinError 1314）
 def test_cp_8_1_5_sandbox_does_not_block_the_inline_comparison_probe(
     real_subprocess_sandbox: Dict[str, Any],
 ) -> None:
@@ -445,7 +460,6 @@ def test_cp_8_1_5_sandbox_does_not_block_the_inline_comparison_probe(
     assert "False" in parsed["results"][0]["stdout_tail"], parsed
 
 
-@pytest.mark.platform_limit  # 平台门控：夹具先 symlink 一份 venv 解释器（WinError 1314）
 def test_cp_8_1_5_sandbox_still_supports_compound_commands(
     real_subprocess_sandbox: Dict[str, Any],
 ) -> None:

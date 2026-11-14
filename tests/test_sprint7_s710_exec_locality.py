@@ -32,6 +32,7 @@ from __future__ import annotations
 import importlib
 import logging
 import subprocess
+import shutil
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -396,7 +397,24 @@ def sandbox_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dict[s
     venv_bin = work / ".venv" / "bin"
     venv_bin.mkdir(parents=True)
     python_link = venv_bin / "python"
-    python_link.symlink_to(sys.executable)
+    # 🔴〔S8 批次 4 / 平台门控销账〕**不再用符号链接**，改为复制 venv launcher：
+    # 符号链接要 `SeCreateSymbolicLinkPrivilege`（本机受限令牌没有 ⇒ 夹具直接建不出来），
+    # 而复制 + `pyvenv.cfg` 在**任何权限下**都能起（实测 rc=0）⇒ 这组用例从此在本机
+    # 默认可观测，不再需要 `platform_limit` 门控。
+    shutil.copyfile(sys.executable, python_link)
+    # 🔴〔S8 批次 4 / 平台门控销账时实测〕假 venv 必须**自带 `pyvenv.cfg`**：
+    # Windows 上被符号链接过去的解释器若找不到它，会直接 `exit 106`（stderr：
+    # `No pyvenv.cfg file`）——**根本没跑到被测行为**，断言就成了"环境红"而不是
+    # "行为红"。补上之后同一条用例在完整权限环境下真正转绿（见
+    # `docs/sprint8/platform-red-whitelist.md` §9 的实测记录）。
+    (work / ".venv" / "pyvenv.cfg").write_text(
+        "home = %s\ninclude-system-site-packages = true\nversion = %s\n" % (
+            Path(sys._base_executable).parent if hasattr(sys, "_base_executable")
+            else Path(sys.executable).parent,
+            sys.version.split()[0],
+        ),
+        encoding="utf-8",
+    )
     monkeypatch.setattr(local_venv, "WORKSPACE_DIR", ws)
 
     collector = execution_module._SandboxRunCollector()
@@ -453,7 +471,6 @@ def _tool_rejects(harness: Dict[str, Any], command: str) -> bool:
     )
 
 
-@pytest.mark.platform_limit  # 平台门控：夹具先 symlink 一份 venv 解释器（WinError 1314）
 def test_ac_s7_47_harness_can_really_write_files(sandbox_workspace: Dict[str, Any]) -> None:
     """★ 阳性对照（防"文件没被创建"这条断言空转）：**短**写文件命令确实会落盘。
 
@@ -473,7 +490,6 @@ def test_ac_s7_47_harness_can_really_write_files(sandbox_workspace: Dict[str, An
     assert (work / "probe_marker.txt").exists(), "夹具跑不动子进程 —— CP-6.6-1 会空转"
 
 
-@pytest.mark.platform_limit  # 平台门控：夹具先 symlink 一份 venv 解释器（WinError 1314）
 def test_cp_6_6_1_original_placeholder_write_is_rejected_and_never_lands(
     sandbox_workspace: Dict[str, Any],
 ) -> None:
@@ -501,7 +517,6 @@ def test_cp_6_6_1_original_placeholder_write_is_rejected_and_never_lands(
     )
 
 
-@pytest.mark.platform_limit  # 平台门控：夹具先 symlink 一份 venv 解释器（WinError 1314）
 def test_cp_6_6_3_rejected_command_pollutes_no_ledger(
     sandbox_workspace: Dict[str, Any],
 ) -> None:
@@ -612,7 +627,6 @@ def test_cp_6_6_4_compound_command_is_rejected_whole(
     assert collector.run_results == [] and collector.step_ledger == []
 
 
-@pytest.mark.platform_limit  # 平台门控：夹具先 symlink 一份 venv 解释器（WinError 1314）
 def test_cp_6_6_6_rejection_logs_warning_with_masked_command(
     sandbox_workspace: Dict[str, Any], caplog: pytest.LogCaptureFixture,
 ) -> None:
