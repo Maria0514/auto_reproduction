@@ -46,9 +46,12 @@ interrupt#2 重跑幂等（S-1 spike CP-S-3 契约，架构 §4.3）：
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import re
+import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
@@ -134,6 +137,20 @@ _CREDENTIAL_DEGRADATIONS_DIRECTIVE: str = (
     "在所有步骤中，全程不得再向用户索要被拒绝的凭证；"
     "所有涉及该凭证的功能必须走模拟/mock 路径，并在报告中如实声明模拟范围。"
 )
+
+#: S8-13（T-S8-6-4）：准入白名单的**解释性指令**（随 `carryover_candidates` 一起进
+#: HumanMessage 动态通道；**不进系统提示词主体** ⇒ 不触第二次 prompt 哈希换发）。
+#: ⚠ 与提示词主体里那条"沿用只认代码白名单 / 必须披露 / 不得自报入分子"的**静态**
+#: 规则段（`_EXECUTION_SYSTEM_PROMPT_BODY` 工作纪律 7）是一对：静态规则讲口径、
+#: 本常量讲这一次给了哪几步。两者措辞必须一致，改一处要回来读另一处。
+_CARRYOVER_DIRECTIVE: str = (
+    "上面 carryover_candidates 是系统按三道确定性核验（声明产物存在可读 / "
+    "产物内容哈希与上一轮一致 / 命令涉及的路径本轮未改动）算出的**可沿用步骤**。"
+    "**只有清单里的步可以沿用**，清单外的一律重跑；清单内的步你若判断不安全，"
+    "自行重跑也可以（判断权在你）。沿用了哪几步，必须在 summary 里如实说明——"
+    "完成度由系统按核验结果计算，你的自述不参与。"
+)
+
 
 #: S8-09 裁定 2（`T-S8-3-7`）：审计发现的**解释性指令**，随 `code_audit_findings`
 #: 一起进 HumanMessage 动态通道（**不进系统提示词主体** ⇒ 不触发第二次 prompt 哈希
@@ -1188,6 +1205,7 @@ _EXECUTION_SYSTEM_PROMPT_BODY = """你是复现执行工程师，负责在隔离
 4. 命令失败时可做少量有把握的就地修正（如补装缺失包、调整依赖版本）后重试；但**不得写入或修改任何代码文件**——代码本身有问题时，把该步跑到失败为止即可，由编排层交回代码生成环节修复。确实无法继续时才如实收尾，交由编排层分类处理；收尾前必须先把计划里还没跑过的步骤跑完或跑到失败为止，不得因为"上一轮这条失败过"就跳过它。
 5. 预算意识：推理轮数有限，本次实际可用轮数以 HumanMessage 上下文中的 max_rounds 数字为准；同一回合内不要用完全相同的命令反复空转（同一条命令在不同回合之间的重跑是必要的验证，不算空转）。
 6. 修复回合请从 execution_steps 的第一步开始按顺序全量重跑，不要只挑上一轮失败的那几步——代码已被改动，上一轮通过的步骤不再自动成立。HumanMessage 会告知上一轮改了哪些文件与修复思路，据此重跑验证，而不是绕开。
+7. 续跑与沿用：修复回合里 HumanMessage 可能给出「可沿用步骤」清单，那是系统按确定性核验算出的准入口径——**只有清单里的步可以沿用**，清单外的一律重跑；清单里的步你若判断不安全，自行重跑也可以。沿用了哪几步**必须**在 summary 里如实说明；完成度由系统按核验结果计算，**你的自述不参与**。
 
 四档口径（程序不替你判，但口径由程序定——逐字照此执行）：
 - 复现成功：计划承诺的产出都落地了，且论文核心结论得到印证。
@@ -1246,11 +1264,14 @@ class ExecAgentOutput:
       合并，非 agent 自述）；prep 取最后一次 prepare（agent 可能重试）；
     - rounds_used：子图实际 round（与 wrapper 同口径 max(1, round)；降级路径 0）；
     - llm_calls：子图内 LLM 调用数（= rounds_used，喂 _dev_loop_llm_calls 累加）；
-    - step_ledger（sp5 S5-06，T-S5-2-4 消费）：收集器台账 (step_index, command,
-      exit_code) 原样透传，供 _reconcile_steps 做确定性步骤对账。保真注记
-      （R-S4-10 同机理）：interrupt#3 resume 后收集器重建，pre-interrupt 台账段
-      丢失——丢失段的 runs 无声明标签，走归属规则②（归一匹配）兜底；全零归属
-      由 R-2 保守语义（attribution_unavailable）兜底，不误标未执行。
+    - step_ledger（sp5 S5-06，T-S5-2-4 消费）：声明台账 (step_index, command,
+      exit_code)，供 _reconcile_steps 做确定性步骤对账。保真注记
+      （R-S4-10 同机理）⟦S8-13 / T-S8-6-4 **已修**⟧：interrupt#3 resume 后收集器
+      重建、pre-interrupt 台账段会丢——丢失段现在由
+      `_rebuild_step_ledger_from_messages` 从 **tool_calls 的 `step_index` 参数**回读
+      补全（与 run_results 同一套"messages 回读为权威 + 收集器保尾段"合并纪律），
+      因此"agent 自己发起的计划内执行"不再退化成 `extra_commands`（`D-S8-03`）。
+      全零归属仍由 R-2 保守语义（attribution_unavailable）兜底，不误标未执行。
     - budget_truncated（sp5 S5-06，T-S5-2-5）：轮次预算截断显式标记（Q-S5-7 确定性
       代理判据 rounds_used >= effective_max_rounds ⇔ force_finish 截断路径）；
       _run_execution_agent 单点产出（架构 §8 总表），随 exec_result 一次 commit。
@@ -1274,6 +1295,11 @@ class ExecAgentOutput:
     step_ledger: List[Tuple[int, List[str], int]] = field(default_factory=list)
     budget_truncated: bool = False
     report: Dict[str, Any] = field(default_factory=dict)
+    #: S8-13（T-S8-6-4）：续跑准入段的产出（`_precheck_carryover` 的原样结果）。
+    #: 准入必须在 **agent 动手之前**完成 ⇒ 它在 `_run_execution_agent` 的装配段产出并
+    #: 随本结构带出，供编排层做结算复核（`_settle_carryover`）与建台账
+    #: （`_build_run_ledger`）。**只在进程内流转、不进 state**（不占状态契约额度）。
+    carryover: Dict[str, Any] = field(default_factory=dict)
 
 
 def _format_execution_task_context() -> str:
@@ -1351,6 +1377,26 @@ def _build_last_fix_context(state: GlobalState) -> Dict[str, Any]:
         out["note"] = note
     if shown:
         out["files"] = shown
+    return out
+
+
+def _carryover_candidates(carryover: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """准入白名单 → agent 可见的候选清单（**只列可沿用的步**，畸形输入一律空）。
+
+    `index` 用 **0 起的计划步序**，与 `run_in_sandbox(step_index=i)` 的口径一致（这是
+    agent 唯一需要对齐的编号，避免它照着 1 起的中文序号传错）。
+    """
+    if not isinstance(carryover, dict):
+        return []
+    steps = carryover.get("plan_steps") or []
+    out: List[Dict[str, Any]] = []
+    for idx in carryover.get("whitelist") or []:
+        if isinstance(idx, bool) or not isinstance(idx, int) or not (0 <= idx < len(steps)):
+            continue
+        out.append({
+            "index": idx,
+            "step_name": mask_value(_step_display_name(steps[idx], idx)) or "",
+        })
     return out
 
 
@@ -1491,6 +1537,31 @@ def _build_execution_agent_context(
     return payload
 
 
+def _inject_carryover_context(
+    payload: Dict[str, Any],
+    carryover: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """把**准入白名单**并进 HumanMessage 动态段（S8-13 / T-S8-6-4，架构 §19.2）。
+
+    🔴 **不进系统提示词主体**（`R-PC4` 字节幂等：白名单每轮不同，进稳定前缀就等于每轮
+    换一次 prompt）。🔴 **代码定"可不可以沿用"、agent 定"要不要沿用"**（Maria 裁定 4
+    一字不改）：白名单只是准入，agent 仍可选保险起见重跑。
+    沿 credential_degradations / scale_reduced_directive / expected_results 同款
+    "非空才注入"范式：白名单为空 ⇒ payload 与改前**逐字节相同**（零扰动）。
+
+    ⚠ 为什么不在 `_build_execution_agent_context` 里做：那个函数被 30+ 处既有用例按
+    **4 参签名**打桩（`def spy_ctx(state, work_dir, plan, code_audit=None)`），加第 5 个
+    形参会让这些桩当场 `TypeError`。这里只往它**已经返回的 dict** 上并两个键，
+    通道与位置（HumanMessage 动态段）不变，且不碰任何既有桩的签名。
+    """
+    candidates = _carryover_candidates(carryover)
+    if not candidates:
+        return payload
+    payload["carryover_candidates"] = candidates
+    payload["carryover_directive"] = _CARRYOVER_DIRECTIVE
+    return payload
+
+
 def _tool_message_text(msg: ToolMessage) -> str:
     """提取 ToolMessage 文本内容（兼容 content parts 形式）。"""
     content = getattr(msg, "content", "")
@@ -1575,6 +1646,65 @@ def _rebuild_run_results_from_messages(
             "[%s] 存在 %s ToolMessage 但未回读出任何成功执行记录"
             "（全部为失败/tool_error/无法解析）", NODE_NAME, _RUN_TOOL_NAME,
         )
+    return out
+
+
+def _rebuild_step_ledger_from_messages(
+    react_messages: Optional[List[BaseMessage]],
+) -> List[Tuple[int, List[str], int]]:
+    """从子图 messages 回读**归属声明台账**（S8-13 / T-S8-6-4，R-S4-10 同范式）。
+
+    为什么需要它（`D-S8-03` 的"补数据源"，PRD §4.13.2 第 1 条）：`run_results` 早就有
+    "messages 回读为权威"这条通道（`_rebuild_run_results_from_messages`），而
+    **声明台账 `step_ledger` 一直只有收集器一份**。收集器由 `_run_execution_agent`
+    每次进入时新建 ⇒ `interrupt#3` resume 后**前半段声明全部丢失**（而 run_results
+    还在）⇒ 归属退化成规则②的命令逐字匹配，agent 只要多带一个参数就全成"计划外命令"
+    ⇒ 报「已跑完 0/N 步」而产物齐全。本函数把声明从 `AIMessage.tool_calls` 里回读出来，
+    让"谁发起的这笔执行、它声明的第几步"跨 interrupt 存活。
+
+    🔴 **不新造匹配**：回读的 `(step_index, command, exit_code)` 三元组与收集器**同形**，
+    下游仍走 `_declared_step_index` / `_attribute_effective_runs` 那同一套归属三级。
+    🔴 **只读工具调用参数，不读 agent 的自由文本**：`step_index` 是工具入参（结构化字段），
+    与 `R-S7-49` 里被否决的"agent 在 `<result>` 里自报下标"不是一回事——后者是自由文本，
+    可随手改；这里是它**调工具时实际传的参数**，与 `run_results` 来自同一条 ToolMessage
+    的同一份事实。
+    过滤纪律沿既有回读：失败前缀 / `tool_error` 结构化错误一律跳过。
+    """
+    declared: Dict[str, int] = {}
+    for msg in react_messages or []:
+        if not isinstance(msg, AIMessage):
+            continue
+        for call in getattr(msg, "tool_calls", None) or []:
+            if not isinstance(call, dict) or call.get("name") != _RUN_TOOL_NAME:
+                continue
+            args = call.get("args")
+            try:
+                idx = int((args or {}).get("step_index", -1)) if isinstance(args, dict) else -1
+            except (TypeError, ValueError):
+                idx = -1
+            declared[str(call.get("id") or "")] = idx
+    out: List[Tuple[int, List[str], int]] = []
+    for msg in react_messages or []:
+        if not isinstance(msg, ToolMessage) or getattr(msg, "name", None) != _RUN_TOOL_NAME:
+            continue
+        payload = _parse_tool_message_payload(_tool_message_text(msg))
+        if not isinstance(payload, dict) or payload.get("tool_error"):
+            continue
+        idx = declared.get(str(getattr(msg, "tool_call_id", "") or ""), -1)
+        for entry in payload.get("results") or []:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                out.append((
+                    int(idx),
+                    [str(c) for c in (entry.get("command") or [])],
+                    int(entry.get("exit_code", -1)),
+                ))
+            except (TypeError, ValueError) as exc:
+                logger.warning(
+                    "[%s] %s ToolMessage 台账回读条目字段异常，跳过: %s",
+                    NODE_NAME, _RUN_TOOL_NAME, exc,
+                )
     return out
 
 
@@ -1785,6 +1915,33 @@ def _run_execution_agent(
           降级分类路径，不炸节点；rounds_used=0 不扣预算）。
     """
     collector = _SandboxRunCollector()
+    # ── 准入段（S8-13 / T-S8-6-4，架构 §19.2）：三道核验必须早于 agent 动手 ────────
+    # 位置说明（与架构 §19.2 "入口调用在 `_run_execution_agent` **之前**"的差异已登记在
+    # 交付报告）：本函数是**唯一**同时持有 state / work_dir / plan 三件套、而签名又不被
+    # 30+ 处既有用例按 3 参 patch 的地方。放在这里（`subgraph.invoke` 之前）在**效果上
+    # 等价**——核验先于 agent 的任何一次工具调用完成——且不动那些用例的 mock 签名。
+    # 异常一律降级为空白名单（= 本轮一步不沿用，保守方向），绝不给执行添新失败点。
+    try:
+        _prev_exec = state.get("execution_result") or {}
+        _prev_conclusion = (
+            _prev_exec.get("conclusion") if isinstance(_prev_exec, dict) else None
+        )
+        _prev_ledger = (
+            _prev_conclusion.get("run_ledger") if isinstance(_prev_conclusion, dict) else None
+        )
+        _plan_steps = plan.get("execution_steps") if isinstance(plan, dict) else None
+        carryover: Dict[str, Any] = _precheck_carryover(
+            _plan_steps,
+            work_dir,
+            _prev_ledger if isinstance(_prev_ledger, dict) else None,
+            state.get("last_files_written"),
+        )
+    except Exception as exc:  # noqa: BLE001 - 准入失败 ⇒ 空白名单，不阻断执行（R-S7-4）
+        logger.warning(
+            "[%s] 续跑准入段失败，按「无可沿用」继续（保守方向，不阻断执行）：%s",
+            NODE_NAME, exc,
+        )
+        carryover = {}
     try:
         # 装配项 1：LLM 路由注入（缺 llm_config_set → KeyError → 降级路径 + WARNING）。
         llm = create_llm(resolve_llm_config(state["llm_config_set"], NODE_NAME))
@@ -1832,6 +1989,9 @@ def _run_execution_agent(
             )
             _code_audit = None
         context = _build_execution_agent_context(state, work_dir, plan, _code_audit)
+        # S8-13（T-S8-6-4）：准入白名单并进 HumanMessage 动态段（见 `_inject_carryover_context`
+        # 的说明——为什么不改上面那个函数的签名）。空名单 ⇒ 逐字节零扰动。
+        context = _inject_carryover_context(context, carryover)
         initial_messages: List[BaseMessage] = [SystemMessage(content=system_prompt)]
         human_text = json.dumps(context, ensure_ascii=False, sort_keys=True, default=str)
         initial_messages.append(HumanMessage(content=human_text))
@@ -1880,7 +2040,12 @@ def _run_execution_agent(
             "[%s] execution ReAct 子图执行失败，降级空结果集: %s: %s",
             NODE_NAME, type(exc).__name__, exc,
         )
-        return ExecAgentOutput(prep=None, run_results=[], rounds_used=0, llm_calls=0)
+        # 子图整体降级：run_results 为空、台账为空，但**准入结论照原样带出**——
+        # 它是在 agent 动手之前由确定性代码算出来的事实，不该因为子图崩了就丢掉
+        # （丢掉会让台账把"已核验可沿用的步"写成"未执行"，同一轮两处说法不一致）。
+        return ExecAgentOutput(
+            prep=None, run_results=[], rounds_used=0, llm_calls=0, carryover=carryover,
+        )
 
     final_messages = (
         final_state.get("messages") if isinstance(final_state, dict) else None
@@ -1910,6 +2075,16 @@ def _run_execution_agent(
         collector.run_results,
         "run_results",
     )
+    # S8-13（T-S8-6-4，`D-S8-03` 的"补数据源"）：**声明台账走同一条合并纪律**。
+    # 此前 `step_ledger` 只取收集器 ⇒ interrupt#3 resume 后前半段声明全丢（run_results
+    # 还在，声明没了）⇒ agent 自己发起、命令写法略有出入的计划内执行全被判成计划外
+    # ⇒ 报「已跑完 0/N 步」而产物齐全。现在两条通道同源合并（尾段收集器保真、前段
+    # messages 回读补全），归属三级**一个字没改**。
+    step_ledger = _merge_with_collector(
+        _rebuild_step_ledger_from_messages(final_messages),
+        collector.step_ledger,
+        "step_ledger",
+    )
     prep_results = _merge_with_collector(
         _rebuild_prep_results_from_messages(final_messages),
         collector.prep_results,
@@ -1935,9 +2110,10 @@ def _run_execution_agent(
         run_results=run_results,
         rounds_used=rounds_used,
         llm_calls=rounds_used,
-        step_ledger=list(collector.step_ledger),
+        step_ledger=step_ledger,
         budget_truncated=budget_truncated,
         report=report,
+        carryover=carryover,
     )
 
 
@@ -2296,10 +2472,704 @@ def _step_display_name(step: Any, index: int) -> str:
     return _extract_command_str(step) or f"step_{index}"
 
 
+# ===========================================================================
+# S8-13 / T-S8-6-4：步骤级台账 `run_ledger` + 三道核验 + 准入白名单
+# ===========================================================================
+# 设计与落点（架构 v3.1 §0.1 / §19.1 ~ §19.5；PRD v5.2 §4.13.2 ~ §4.13.7）：
+#   1. **零新增 TypedDict 键**：台账落 `ExecutionResult.conclusion["run_ledger"]`
+#      （`Dict[str, Any]` 的子键，零状态契约额度）⇒ `core/state.py` 本批**一字未动**；
+#      **K=1**（单键覆盖，只留最近一轮——核验只同上轮比、报告只印本轮，历史无消费者）。
+#   2. **一本账、两个视图**：`run_ledger` 是逐步明细，`step_reconciliation` 仍是同一批
+#      数据的**聚合投影**（不给它加明细键——同一事实落两处必漂移）。
+#   3. **三道核验全由确定性代码执行**，决策点是**代码硬拦**（准入段），不喂回上下文让
+#      agent 自己判（"必须过"是门槛语义；agent 服从率实测约 75%，R-S8-10）。
+#   4. **判定语义一字不动**：`exit_ok` 与 §4.5.3 三条封顶一行不改；本段**只建账与核验**，
+#      "沿用步计入 `completed` 分子"（M-3）由 `T-S8-6-5` 接线。
+#
+# 🔴 **快照时点**（Q-S8-13）：②"现哈希 == 上轮台账哈希"——**快照取在上一轮收尾落账时**、
+# 比对发生在本轮准入时。**不得**改成"与本轮开始时的快照比"：两边同刻取 ⇒ ② 恒真，
+# 等于没有这道核验（`MEMORY` §3.11 同族：一条永远绿的断言是最贵的假象）。
+
+#: 单文件内容哈希上限（架构 §19.3 第 4 条）。超限降级 `(size, mtime_ns)` 并在台账标注
+#: `"degraded"`。**降级不是放行**：仍比 `(size, mtime_ns)`，只是强度低一档且**显式留痕**。
+#: 两个常量都**不进 `config.py`**（PRD 非目标 10：本批零配置新增）。
+_SNAPSHOT_HASH_MAX_BYTES: int = 256 * 1024 * 1024
+
+#: 声明产物个数上限：超过则整步降级为 stat-only（防"声明产物写了半个目录"把准入拖成分钟级）。
+_SNAPSHOT_MAX_FILES: int = 32
+
+#: 流式 sha256 分块（几十 MB 的 csv 单次约 0.1–0.5 s，见架构 §19.3 第 3 条）。
+_SNAPSHOT_HASH_CHUNK_BYTES: int = 1024 * 1024
+
+#: ③ 变更集合的排除项（沿 `honesty_audit` 的排除清单体例）：这些目录里的 mtime 变动
+#: 与"复现产物被改写"无关，收进来只会把续跑误判成"全都改了"。
+_LEDGER_EXCLUDE_DIRS: Tuple[str, ...] = (".venv", "__pycache__", ".git", "exec_logs")
+
+#: ③ 的时间界判据 = **严格** `mtime > 上轮 ended_at`。
+#: 🔴 **刻意不留"安全余量"**：`ended_at` 与本机 mtime 取自**同一个时钟**、NTFS 时间戳
+#: 精度 100 ns ⇒ 严格 `>` 已经能分开"上轮收尾之前的写入"与"本轮之后的写入"。
+#: 反过来，留余量会把**上一轮自己在收尾前写下的产物**误算成本轮变更 ⇒ 每一步都命中 ③
+#: ⇒ 续跑永远不成立（一个看着更保险的加码，把功能整个废掉）。可接受的残留风险只有
+#: "与 `ended_at` 同一百纳秒内写入"，由核验② 的内容哈希兜底。
+_LEDGER_MTIME_MARGIN_S: float = 0.0
+
+#: 台账里的二值归属（`AC-S8-30①`）。字面量集中在这里，避免"本轮执行"/"沿用上轮"在
+#: 台账、报告、用例三处各写一遍而漂移（`T-S8-6-7` 的报告侧会读同一个值）。
+_STEP_ORIGIN_RUN: str = "本轮执行"
+_STEP_ORIGIN_CARRY: str = "沿用上轮"
+
+#: `expected_output` 里"形如文件路径"的 token。扩展名必须**以字母开头**——否则
+#: `0.945` / `3.11.9` 这类数值会被当成文件路径（声明产物里混进一个数字是最容易发生的
+#: 误判）。⚠ 已知局限：中文文件名解析不出来（规划提示词已要求路径用 ASCII），如实登记。
+_DECLARED_PATH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./\\-]*\.[A-Za-z][A-Za-z0-9]{0,7}")
+
+
+def _normalize_rel_path(raw: Any) -> Optional[str]:
+    """路径串 → posix 相对串（去 `./`、反斜杠归一）；绝对路径 / 含 `..` / 空 ⇒ None。"""
+    text = str(raw or "").strip().replace("\\", "/")
+    if not text:
+        return None
+    if text.startswith("/") or re.match(r"^[A-Za-z]:", text) or "://" in text:
+        return None
+    parts = [p for p in text.split("/") if p and p != "."]
+    if not parts or any(p == ".." for p in parts):
+        return None
+    return "/".join(parts)
+
+
+def _declared_output_paths(step: Any) -> List[str]:
+    """一步**声明的产物**相对路径（架构 §19.3 第 2 条：粒度 = 仅计划声明产物）。
+
+    取数点唯一：`execution_steps[*].expected_output`（计划里已有的字段，PRD §4.13.6
+    ——"不新增字段"）。⚠ 计划级 `deliverables` / `expected_results` **刻意不收**：它们是
+    **计划级**列表、没有"属于哪一步"的确定性归属，硬挂到某一步上就是凭空发明一条归属
+    关系（错误归属比漏归属更贵）。
+    """
+    if not isinstance(step, dict):
+        return []
+    text = step.get("expected_output")
+    if not isinstance(text, str) or not text.strip():
+        return []
+    out: List[str] = []
+    for m in _DECLARED_PATH_RE.finditer(text):
+        rel = _normalize_rel_path(m.group(0))
+        if rel and rel not in out:
+            out.append(rel)
+    return out
+
+
+def _within_output_dir(rel: str, code_output_dir: str) -> Optional[Path]:
+    """相对路径 → 目标绝对路径；越界 / 无法解析 ⇒ None（`_verify_evidence` 第④重同范式）。
+
+    🔴 相对路径**先锚到本次代码目录再 resolve**（同 `_verify_evidence:2893`）：直接
+    `Path(相对串).resolve()` 会锚到进程 cwd 上，那样所有正当产物都会判越界。
+    """
+    base_raw = (code_output_dir or "").strip()
+    if not base_raw:
+        return None
+    try:
+        base = Path(base_raw).resolve()
+        raw_path = Path(rel)
+        target = (raw_path if raw_path.is_absolute() else base / raw_path).resolve()
+    except (OSError, ValueError):
+        return None
+    if not (target == base or target.is_relative_to(base)):
+        return None
+    return target
+
+
+def _artifact_fingerprint(
+    paths: List[str],
+    code_output_dir: str,
+) -> Dict[str, Any]:
+    """逐文件内容指纹：流式 sha256（1 MiB 分块）+ `(size, mtime_ns)` 不变量。
+
+    返回 ``{"items": {相对路径: {...}}, "degraded": str|None, "missing": [相对路径]}``：
+      - 正常项：``{"sha256": 64 位十六进制, "size": int}`` —— 比较的是**内容**
+        （`Q-S8-13`：② 要判的是"未改写"的**内容**语义，不是"没被 touch"）；
+      - 降级项：``{"stat_only": True, "size": int, "mtime_ns": int}``（单文件超上限或
+        声明产物个数超上限），``degraded`` 记原因（``"file_size"`` / ``"file_count"``）；
+        **只有降级项才带 `mtime_ns`**：正常项比内容哈希已足够，多存一个纳秒时间戳
+        每步多几十字节、对 4 KB/轮 的体积守门没有好处；
+      - 越界 / 不存在 / 非普通文件 / IO 异常 ⇒ 进 ``missing``（**保守**：核验① 会因此
+        判不过，不静默放过）。
+    **禁内容快照**（架构 §19.3 第 4 条）：台账里只放哈希，不存字节。
+    """
+    items: Dict[str, Any] = {}
+    missing: List[str] = []
+    degraded: Optional[str] = None
+    if len(paths) > _SNAPSHOT_MAX_FILES:
+        degraded = "file_count"
+    for rel in paths:
+        target = _within_output_dir(rel, code_output_dir)
+        if target is None or not target.is_file():
+            missing.append(rel)
+            continue
+        try:
+            st = target.stat()
+        except OSError:
+            missing.append(rel)
+            continue
+        if degraded == "file_count" or st.st_size > _SNAPSHOT_HASH_MAX_BYTES:
+            if degraded is None:
+                degraded = "file_size"
+            items[rel] = {
+                "stat_only": True, "size": int(st.st_size), "mtime_ns": int(st.st_mtime_ns),
+            }
+            continue
+        digest = hashlib.sha256()
+        try:
+            with target.open("rb") as fh:
+                while True:
+                    chunk = fh.read(_SNAPSHOT_HASH_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+        except OSError:
+            missing.append(rel)
+            continue
+        items[rel] = {
+            "sha256": digest.hexdigest(),
+            "size": int(st.st_size),
+        }
+    return {"items": items, "degraded": degraded, "missing": missing}
+
+
+def _carryover_changed_paths(
+    code_output_dir: str,
+    previous_ended_at: Optional[float],
+    last_files_written: Optional[List[Any]],
+) -> Optional[List[str]]:
+    """③ 的"变更集合"（Q-S8-14：**不扩 `last_files_written` 的写点**，改用时间界）。
+
+    = 「`mtime > 上轮 run_ledger.ended_at` 的 `code_output_dir` 内文件」
+      ∪ `last_files_written`（coding 侧单点写入，仅覆盖 `write_code_file`）。
+
+    - 时间界的意义：沙箱里 `cp` / 脚本写出来的文件**不进** `last_files_written`，但它们的
+      mtime 一定晚于上轮收尾 ⇒ 补上了那一半（`AR-S8-17` 的口子①）。
+    - 排除 `.venv/` / `__pycache__/` / `.git/` / `exec_logs/`（架构 §19.4 第 2 条）。
+    - 返回 ``None`` 表示**没有可比时间界**（上轮台账缺失 / `ended_at` 非数）⇒ 调用方按
+      "保守全重跑"处理（架构 §19.4 第 3 条：与今天的行为等价，不会更差）。
+    """
+    base_raw = (code_output_dir or "").strip()
+    if not base_raw:
+        return None
+    try:
+        base = Path(base_raw).resolve()
+    except (OSError, ValueError):
+        return None
+    if not base.is_dir():
+        return None
+
+    out: List[str] = []
+    seen: set = set()
+    if isinstance(previous_ended_at, (int, float)) and not isinstance(previous_ended_at, bool):
+        threshold = float(previous_ended_at) - _LEDGER_MTIME_MARGIN_S
+        try:
+            for root, dirs, files in os.walk(base):
+                dirs[:] = [d for d in dirs if d not in _LEDGER_EXCLUDE_DIRS]
+                for name in files:
+                    if name in _LEDGER_EXCLUDE_DIRS:
+                        continue
+                    full = Path(root) / name
+                    try:
+                        if full.stat().st_mtime <= threshold:
+                            continue
+                        rel = full.resolve().relative_to(base).as_posix()
+                    except (OSError, ValueError):
+                        continue
+                    if rel not in seen:
+                        seen.add(rel)
+                        out.append(rel)
+        except OSError as exc:  # pragma: no cover - os.walk 自身异常极罕见
+            logger.warning("[%s] ③ 变更集合扫描失败（按无变更继续）: %s", NODE_NAME, exc)
+    else:
+        return None
+
+    for item in last_files_written or []:
+        rel_written = _normalize_rel_path(item)
+        if rel_written is None:
+            target = _within_output_dir(str(item or ""), str(base))
+            rel_written = (
+                target.relative_to(base).as_posix()
+                if target is not None else PurePosixPath(str(item or "").replace("\\", "/")).name
+            )
+        if rel_written and rel_written not in seen:
+            seen.add(rel_written)
+            out.append(rel_written)
+    return out
+
+
+def _step_command_tokens(step: Any) -> List[str]:
+    """该步命令字符串的 token 切片（③ 的"同一把尺子"，架构 §19.2）。
+
+    取数点**就是** `_plan_step_keys` 建索引用的那套解析器（`_extract_command_str` +
+    `_split_top_level`）——**不新造第二套匹配**。与 `_plan_step_keys` 的唯一差别：这里
+    **保留** `cd` / `source` 子命令的 argv，因为它们本身携带着路径 token，而 ③ 判的正是
+    "这个路径有没有出现在该步的命令字符串里"。
+    """
+    cmd_str = _extract_command_str(step)
+    if not cmd_str:
+        return []
+    tokens: List[str] = []
+    for argv, _conn in _split_top_level(cmd_str):
+        for tok in argv:
+            text = str(tok).strip().strip("'\"").replace("\\", "/")
+            if text and text not in tokens:
+                tokens.append(text)
+    return tokens
+
+
+def _token_matches_path(token: str, changed_path: str) -> bool:
+    """token 级命中判据：**basename 相等或相对路径后缀命中**（架构 §19.2 ③）。
+
+    ⚠ 只认"像路径"的 token（带扩展名或带目录分隔符）：否则 `python` / `-m` 这类词
+    可能与某个同名产物互撞，把 ③ 变成"什么都命中"（那是误伤方向，同样是假绿的反面）。
+    """
+    tok = token.strip().strip("'\"").replace("\\", "/")
+    if not tok:
+        return False
+    if tok.startswith("-") and "=" in tok:  # `--data=outputs/train.csv` 这种写法
+        tok = tok.split("=", 1)[1].replace("\\", "/")
+    tok = tok[2:] if tok.startswith("./") else tok
+    if not tok:
+        return False
+    name = PurePosixPath(tok).name
+    looks_like_path = ("/" in tok) or ("." in name and not name.startswith("."))
+    if not looks_like_path:
+        return False
+    changed = changed_path.strip().replace("\\", "/")
+    if not changed:
+        return False
+    if name and name == PurePosixPath(changed).name:
+        return True
+    if changed == tok or changed.endswith("/" + tok) or tok.endswith("/" + changed):
+        return True
+    return False
+
+
+def _carryover_change_hits(changed: List[str], step: Any) -> List[str]:
+    """③ 交叉核对：变更集合 × 该步命令字符串 ⇒ 命中的变更路径（去重保序）。
+
+    ⚠ **与步骤下标无关**：即便 agent 换了命令写法、自报了别的 `step_index`，只要命令里
+    出现被改动的路径就命中（这正是本核验要挡的那一面）。
+    """
+    tokens = _step_command_tokens(step)
+    if not tokens:
+        return []
+    hits: List[str] = []
+    for path in changed:
+        for tok in tokens:
+            if _token_matches_path(tok, path):
+                hits.append(path)
+                break
+    return hits
+
+
+def _carryover_readable(rel: str, code_output_dir: str) -> bool:
+    """核验①：声明产物**存在且可读**（`_verify_evidence` 第①②④重同范式）。
+
+    `resolve()` → 目录边界 → `is_file()` → 打开读 1 字节（按**字节**读，不按 utf-8 解码
+    判可读：图产物解不出 utf-8，按解码判会把"图产出了"这条定性正路误判成不可读）。
+    """
+    target = _within_output_dir(rel, code_output_dir)
+    if target is None or not target.exists() or not target.is_file():
+        return False
+    try:
+        with target.open("rb") as fh:
+            fh.read(1)
+    except OSError:
+        return False
+    return True
+
+
+def _precheck_carryover(
+    plan_steps: Optional[List[Any]],
+    code_output_dir: str,
+    previous_ledger: Optional[Dict[str, Any]],
+    last_files_written: Optional[List[Any]] = None,
+) -> Dict[str, Any]:
+    """续跑**准入段**：三道核验（①存在可读 / ②哈希未变 / ③变更×命令）由代码硬拦。
+
+    返回 ``{"previous_ledger", "prev_ended_at", "changed", "whitelist", "entries"}``：
+      - ``whitelist``：过三道核验的步下标（**只有它们**可以沿用，agent 只能在其中选）；
+      - ``entries[i] = {"carried": bool, "reason": str}``：逐步结论 + 理由（喂台账）。
+
+    🔴 判序与级联（PRD §4.13.4 逐字）：
+      - ① 不过 ⇒ **该步**重跑；
+      - ② 不过 ⇒ **该步**重跑；
+      - ③ 命中 ⇒ **该步及其后全部重跑**（"及其后"不得省：被引用的文件一变，下游步骤的
+        输入就变了，只重跑命中那一步等于拿旧输入的结果充数）；
+      - 上轮台账无该步记录 / 上轮该步未成功 ⇒ 该步重跑（首轮天然"无可沿用"）。
+    """
+    steps = list(plan_steps or [])
+    prev_ledger = previous_ledger if isinstance(previous_ledger, dict) else {}
+    prev_steps: Dict[int, Dict[str, Any]] = {}
+    for rec in prev_ledger.get("steps") or []:
+        if isinstance(rec, dict) and isinstance(rec.get("index"), int) and not isinstance(
+            rec.get("index"), bool
+        ):
+            prev_steps[int(rec["index"])] = rec
+    raw_ended = prev_ledger.get("ended_at")
+    prev_ended_at = (
+        float(raw_ended)
+        if isinstance(raw_ended, (int, float)) and not isinstance(raw_ended, bool)
+        else None
+    )
+    changed = _carryover_changed_paths(code_output_dir, prev_ended_at, last_files_written)
+
+    whitelist: List[int] = []
+    entries: Dict[int, Dict[str, Any]] = {}
+    cascade_from: Optional[int] = None
+    for i, step in enumerate(steps):
+        if not _is_actionable_step(step):
+            entries[i] = {"carried": False, "reason": "无命令的步骤，不参与续跑"}
+            continue
+        if cascade_from is not None:
+            entries[i] = {
+                "carried": False,
+                "reason": f"核验③：第 {cascade_from + 1} 步命中变更，该步及其后全部重跑",
+            }
+            continue
+        prev_rec = prev_steps.get(i)
+        if prev_rec is None:
+            entries[i] = {"carried": False, "reason": "上轮台账无该步记录（首轮或上轮未完成）"}
+            continue
+        if not prev_rec.get("ok"):
+            entries[i] = {"carried": False, "reason": "上轮该步未成功，需重跑"}
+            continue
+
+        outputs = _declared_output_paths(step)
+        bad = next((rel for rel in outputs if not _carryover_readable(rel, code_output_dir)), None)
+        if bad is not None:
+            entries[i] = {"carried": False, "reason": f"核验①不过：声明产物不存在或不可读（{bad}）"}
+            continue
+
+        if outputs:
+            current = _artifact_fingerprint(outputs, code_output_dir)
+            prev_fp = prev_rec.get("fingerprint") if isinstance(prev_rec, dict) else None
+            prev_items = (prev_fp or {}).get("items") if isinstance(prev_fp, dict) else None
+            if not isinstance(prev_items, dict) or not prev_items:
+                entries[i] = {"carried": False, "reason": "核验②不过：上轮台账无该步产物指纹"}
+                continue
+            # 🔴 **② 只判"两边都在"的文件内容是否相同**：缺文件归 ①（`_carryover_readable`）。
+            # 为什么必须这样分工：删除一个产物会让"存在性"与"哈希"同时不成立 ⇒ 两道会报
+            # 同一件事 ⇒ **删掉任一道都不会红**，`AC-S8-28` 的"删一道只红一道"当场作废
+            # （那正是 `CP-6.4-6` / `R-S8-43` 要防的"合成一次红"）。⇒ 分工写死：
+            # ① 管存在与可读、② 管内容未变、③ 管引用关系被改。
+            diff = next(
+                (
+                    rel for rel in outputs
+                    if rel in current["items"]
+                    and rel in prev_items
+                    and current["items"][rel] != prev_items[rel]
+                ),
+                None,
+            )
+            if diff is not None:
+                entries[i] = {"carried": False, "reason": f"核验②不过：产物本轮被改写（{diff}）"}
+                continue
+
+        if changed is None:
+            entries[i] = {
+                "carried": False,
+                "reason": "核验③不过：上轮台账无收尾时间界，保守全重跑",
+            }
+            continue
+        hits = _carryover_change_hits(changed, step)
+        if hits:
+            cascade_from = i
+            entries[i] = {
+                "carried": False,
+                "reason": f"核验③不过：命令涉及的路径本轮被改动（{hits[0]}），该步及其后重跑",
+            }
+            continue
+
+        whitelist.append(i)
+        entries[i] = {
+            "carried": True,
+            "reason": "三道核验通过（产物存在可读 / 哈希同上一轮 / 命令未命中变更）",
+        }
+
+    logger.info(
+        "[%s] 续跑准入：可沿用 %d/%d 步（变更集合 %s，上轮时间界 %s）",
+        NODE_NAME, len(whitelist), len([s for s in steps if _is_actionable_step(s)]),
+        "无可比" if changed is None else f"{len(changed)} 个文件",
+        "无" if prev_ended_at is None else f"{prev_ended_at:.0f}",
+    )
+    return {
+        "previous_ledger": prev_ledger,
+        "prev_ended_at": prev_ended_at,
+        "changed": changed,
+        "whitelist": whitelist,
+        "entries": entries,
+        # 结算复核（`_settle_carryover`）要按同一份计划重取产物指纹 ⇒ 随结果一起带出去。
+        # ⚠ 只在**进程内**流转，不进 state、不进台账（不进 checkpoint = 不占体积）。
+        "plan_steps": steps,
+    }
+
+
+def _settle_carryover(
+    carryover: Optional[Dict[str, Any]],
+    code_output_dir: str,
+) -> Dict[int, str]:
+    """核验② 的**第二个时点**（结算复核）：不过 ⇒ 撤销该步"沿用"（PRD §4.13.7 第 4 条）。
+
+    🔴 **它不是一个第四道核验**（AC-S8-28 的"删一道只红一道"不许被破坏）：判据**逐字**
+    就是 ② 的同一条（现哈希 == 上轮台账哈希），只是**再取一次时点**——准入到结算之间
+    agent 可能改写了产物，那正是"沿用"最容易用错产物的窗口（`AR-S8-17`）。
+
+    返回 ``{步下标: 撤销理由}``；调用方据此把该步从白名单剔除（不计入完成度）+ WARNING
+    + 台账注明。异常一律按"撤销"处理（保守方向：宁可重跑，不可沿用可疑产物）。
+    """
+    result: Dict[int, str] = {}
+    if not isinstance(carryover, dict):
+        return result
+    whitelist = carryover.get("whitelist") or []
+    entries = carryover.get("entries") if isinstance(carryover.get("entries"), dict) else {}
+    prev_steps: Dict[int, Dict[str, Any]] = {}
+    for rec in (carryover.get("previous_ledger") or {}).get("steps") or []:
+        if isinstance(rec, dict) and isinstance(rec.get("index"), int) and not isinstance(
+            rec.get("index"), bool
+        ):
+            prev_steps[int(rec["index"])] = rec
+    steps = carryover.get("plan_steps") or []
+    for idx in whitelist:
+        entry = entries.get(idx) if isinstance(entries, dict) else None
+        if not isinstance(entry, dict) or not entry.get("carried"):
+            continue
+        step = steps[idx] if isinstance(idx, int) and 0 <= idx < len(steps) else None
+        outputs = _declared_output_paths(step)
+        if not outputs:
+            continue  # 无声明产物 ⇒ ② 不适用（准入时同口径）
+        prev_items = (prev_steps.get(idx) or {}).get("fingerprint") or {}
+        prev_map = prev_items.get("items") if isinstance(prev_items, dict) else None
+        current = _artifact_fingerprint(outputs, code_output_dir)
+        if (
+            not isinstance(prev_map, dict)
+            or not prev_map
+            or current["missing"]
+            or any(
+                rel in prev_map and current["items"].get(rel) != prev_map[rel]
+                for rel in outputs
+            )
+        ):
+            result[int(idx)] = "结算复核不过（核验② 的第二时点）：产物在准入之后被改写，撤销该步沿用"
+            logger.warning(
+                "[%s] 结算复核撤销沿用：第 %d 步（%s）产物在准入之后被改写 ⇒ 不计入完成度",
+                NODE_NAME, int(idx) + 1, mask_value(_step_display_name(step, int(idx))) or "",
+            )
+    return result
+
+
+def _build_run_ledger(
+    plan_steps: Optional[List[Any]],
+    run_results: List[SandboxRunResult],
+    step_ledger: Optional[List[Tuple[int, List[str], int]]],
+    carryover: Optional[Dict[str, Any]],
+    revoked: Dict[int, str],
+    code_output_dir: str,
+    round_index: int,
+) -> Dict[str, Any]:
+    """建步骤级台账（**唯一写点**）：明细落 `conclusion["run_ledger"]`，**K=1**。
+
+    每步一条 = 归一命令 + 声明产物 + 完成时点 + 64 字符 sha256 + 归属轮次 + 归属来源
+    （`本轮执行` / `沿用上轮`）+ 沿用理由 + `ok`（该步在落账时刻是否有效完成）。
+
+    🔴 **K=1**：本函数**新建**整份台账、调用方**单键覆盖**上一次的值（不累加、不留历史）
+    ——核验只同上轮比、报告只印本轮，历史没有消费者（架构 §19.1 第 4 条）。
+    🔴 **不认 agent 自报**：归属来自 `_attribute_effective_runs`（真实 runs + 声明台账）
+    与**代码算出的白名单**，`<result>` 里的任何自述都不进这里。
+    🔴 **明细与汇总同源**：本函数调用的是 `_reconcile_steps` 用的**同一组**归属函数
+    （`_declared_step_index` / `_plan_command_index` / `_attribute_effective_runs`），
+    传的是同一份 `run_results` + `step_ledger` ⇒ 两个视图在结构上不可能给出不同答案。
+    """
+    steps = list(plan_steps or [])
+    carryover = carryover if isinstance(carryover, dict) else {}
+    entries = carryover.get("entries") if isinstance(carryover.get("entries"), dict) else {}
+    effective = _effective_runs(list(run_results or []))
+    declared = _declared_step_index(step_ledger, len(steps))
+    plan_index = _plan_command_index(steps)
+    step_runs, _extra = _attribute_effective_runs(effective, declared, plan_index)
+    prev_steps: Dict[int, Dict[str, Any]] = {}
+    for rec in (carryover.get("previous_ledger") or {}).get("steps") or []:
+        if isinstance(rec, dict) and isinstance(rec.get("index"), int) and not isinstance(
+            rec.get("index"), bool
+        ):
+            prev_steps[int(rec["index"])] = rec
+    ended_at = time.time()
+    records: List[Dict[str, Any]] = []
+    for i, step in enumerate(steps):
+        if not _is_actionable_step(step):
+            continue  # 无命令的步骤不进台账（它不是"可跑却没跑"，也不参与续跑）
+        runs = step_runs.get(i) or []
+        plan_cmd = (_extract_command_str(step) or "").strip()
+        entry = entries.get(i) if isinstance(entries, dict) else None
+        reason = str((entry or {}).get("reason") or "")
+        if runs:
+            argv = [str(c) for c in (runs[-1].command or [])]
+            record: Dict[str, Any] = {
+                "index": i,
+                "step_name": mask_value(_step_display_name(step, i)) or "",
+                # 归属来源：本轮执行。命令取**真实执行的那条 argv**（逐字可追溯），
+                # 而不是计划里怎么写——"改了什么命令"本身就是要留痕的事实。
+                "command": mask_value(" ".join(argv)) or "",
+                "declared_outputs": _declared_output_paths(step),
+                "origin": _STEP_ORIGIN_RUN,
+                "reason": reason,
+                "ended_at": ended_at,
+                "exit_ok": bool(all(r.exit_code == 0 for r in runs)),
+                "round": int(round_index),
+            }
+            record["ok"] = bool(record["exit_ok"])
+        elif i in (carryover.get("whitelist") or []) and i not in revoked:
+            prev_rec = prev_steps.get(i) or {}
+            record = {
+                "index": i,
+                "step_name": mask_value(_step_display_name(step, i)) or "",
+                "command": mask_value(plan_cmd) or "",
+                "declared_outputs": _declared_output_paths(step),
+                "origin": _STEP_ORIGIN_CARRY,
+                "reason": reason or "三道核验通过",
+                # 完成时点 = **上轮**那一步的落账时点（不是本轮收尾）——沿用的语义就是
+                # "这一步的完成发生在上一轮"，写成本轮时点会让报告里的时间线说谎。
+                "ended_at": float(prev_rec.get("ended_at") or 0.0),
+                "exit_ok": None,
+                "round": int(prev_rec.get("round") or 0),
+                "ok": True,
+            }
+        else:
+            revoked_reason = revoked.get(i) if isinstance(revoked, dict) else None
+            record = {
+                "index": i,
+                "step_name": mask_value(_step_display_name(step, i)) or "",
+                "command": mask_value(plan_cmd) or "",
+                "declared_outputs": _declared_output_paths(step),
+                "origin": _STEP_ORIGIN_RUN,
+                "reason": revoked_reason or reason or "本轮未执行，需重跑",
+                "ended_at": None,
+                "exit_ok": None,
+                "round": int(round_index),
+                "ok": False,
+            }
+        record["fingerprint"] = _artifact_fingerprint(
+            record["declared_outputs"], code_output_dir
+        )
+        records.append(record)
+    return {
+        "round": int(round_index),
+        "ended_at": ended_at,
+        "steps": records,
+    }
+
+
+def _declared_step_index(
+    step_ledger: Optional[List[Tuple[int, List[str], int]]],
+    planned: int,
+) -> Dict[Tuple[str, ...], int]:
+    """归属规则①：台账合法声明 map（命令 tuple → step_index，最后一次声明为准）。
+
+    从 `_reconcile_steps` 原样抽出（提示语、丢弃判据、tie-break 一字未改）⇒
+    `_build_run_ledger` 与聚合视图共用**同一个**声明解析，不会出现"明细认这个下标、
+    汇总认那个下标"的漂移。
+    """
+    declared: Dict[Tuple[str, ...], int] = {}
+    for entry in step_ledger or []:
+        try:
+            idx_raw, cmd, _exit = entry
+            idx = int(idx_raw)
+        except (TypeError, ValueError):
+            logger.warning("[%s] 对账台账条目畸形，丢弃: %r", NODE_NAME, entry)
+            continue
+        if idx == -1:
+            continue  # 未声明（计划外/无标签），交给规则②/③
+        # ⚠ 越界判据用**原始步数** planned（不是 planned_actionable）：agent 自报的
+        # step_index 指向的是它看到的那份计划的原始步序，剔除不可执行步骤只影响分母、
+        # 不重排步序。用 actionable 数做上界会把靠后的合法声明误丢（BUG-S7-11-01 修复
+        # 时的头号混淆点）。
+        if not (0 <= idx < planned):
+            logger.warning(
+                "[%s] 对账台账 step_index 越界丢弃: index=%d planned=%d cmd=%s",
+                NODE_NAME, idx, planned,
+                mask_value(" ".join(str(c) for c in (cmd or []))) or "",
+            )
+            continue
+        declared[tuple(str(c) for c in (cmd or []))] = idx
+    return declared
+
+
+def _plan_command_index(steps: List[Any]) -> Dict[Tuple[str, ...], int]:
+    """归属规则②：计划步骤命令归一索引（冲突时归属靠前步骤，确定性）。
+
+    从 `_reconcile_steps` 原样抽出（`_split_top_level` + `_normalize_argv_for_match`
+    同一套，`cd` / `source` / `.` 子命令不参与）。
+    """
+    plan_index: Dict[Tuple[str, ...], int] = {}
+    for i, step in enumerate(steps):
+        cmd_str = _extract_command_str(step)
+        if not cmd_str:
+            continue
+        for argv, _conn in _split_top_level(cmd_str):
+            if not argv or argv[0] in ("cd", "source", "."):
+                continue
+            key = _normalize_argv_for_match(argv)
+            if key and key not in plan_index:
+                plan_index[key] = i
+    return plan_index
+
+
+def _attribute_effective_runs(
+    effective: List[SandboxRunResult],
+    declared: Dict[Tuple[str, ...], int],
+    plan_index: Dict[Tuple[str, ...], int],
+) -> Tuple[Dict[int, List[SandboxRunResult]], List[str]]:
+    """按归属三级把 effective runs 归到步骤（返回 `(step_runs, extra_commands)`）。
+
+    从 `_reconcile_steps` 原样抽出：①声明归属 → ②命令归一精确匹配 → ③计划外。
+    **一本账两个视图共用这一个函数**（汇总投影与明细台账都用它），
+    因此"给哪一步记了这笔执行"在任何视图里都是同一个答案（架构 §19.2"同一把尺子"）。
+    """
+    step_runs: Dict[int, List[SandboxRunResult]] = {}
+    extra_commands: List[str] = []
+    for r in effective:
+        cmd_t = tuple(str(c) for c in (r.command or []))
+        if cmd_t in declared:  # ① 声明归属
+            step_runs.setdefault(declared[cmd_t], []).append(r)
+            continue
+        key = _normalize_argv_for_match(list(cmd_t))
+        if key in plan_index:  # ② 归一精确匹配兜底
+            step_runs.setdefault(plan_index[key], []).append(r)
+            continue
+        extra_commands.append(" ".join(cmd_t))  # ③ 计划外命令
+    return step_runs, extra_commands
+
+
+def _carried_step_indices(
+    carried: Optional[set],
+    planned: int,
+    actionable_idx: set,
+    step_runs: Dict[int, List[SandboxRunResult]],
+) -> set:
+    """`carried` 入参归一化：白名单里**未被本轮重跑**的沿用步（畸形值一律丢弃）。
+
+    三条过滤各有出处：越界 / 非 int ⇒ 读畸形快照不误判（R-6 同族）；不在可执行集 ⇒
+    它本就不进分母；**本轮重跑过** ⇒ 它不是"沿用"（PRD §4.13.7：白名单里**未被本轮
+    重跑**的步才计入分子）。
+    """
+    out: set = set()
+    for idx in carried or ():
+        if isinstance(idx, bool) or not isinstance(idx, int):
+            continue
+        if 0 <= idx < planned and idx in actionable_idx and idx not in step_runs:
+            out.add(idx)
+    return out
+
+
 def _reconcile_steps(
     plan_steps: Optional[List[Any]],
     run_results: List[SandboxRunResult],
     step_ledger: Optional[List[Tuple[int, List[str], int]]] = None,
+    carried: Optional[set] = None,
 ) -> Dict[str, Any]:
     """计划步骤 vs 真实执行的确定性对账（Q-S5-6，100% 确定性代码计算）。
 
@@ -2323,6 +3193,14 @@ def _reconcile_steps(
     一律过 mask_value 后落 state（命令可能内嵌 token）。
 
     产品红线：agent <result> 自报的"已执行步数"不是本函数入参，不参与任何判定。
+
+    ``carried``（S8-13 / T-S8-6-4 新增，**可选**）：续跑准入白名单——过三道核验且
+    **本轮未重跑**的沿用步下标集合。它**只影响** `completed`（分子）与
+    `unexecuted_steps`（沿用步不是"没跑"），**不影响** `planned` / `planned_actionable` /
+    `executed` / `extra_commands` / `attribution_unavailable`。🔴 **缺省 `None` ⇒ 输出与
+    本批改前逐字节相同**（接线在 `T-S8-6-5`，本批只建账与核验）。
+    ⚠ `attribution_unavailable` 的保守语义**一个字没动**（`AR-S8-18`）：沿用步**不是**
+    归属来源，全零归属仍然是"无法归属"，不会被折成"已完成"。
     """
     steps = list(plan_steps or [])
     planned = len(steps)
@@ -2334,59 +3212,21 @@ def _reconcile_steps(
     planned_actionable = len(actionable_idx)
     effective = _effective_runs(list(run_results or []))
 
-    # 归属规则①：台账合法声明 map（命令 tuple → step_index，最后一次声明为准）。
-    declared: Dict[Tuple[str, ...], int] = {}
-    for entry in step_ledger or []:
-        try:
-            idx_raw, cmd, _exit = entry
-            idx = int(idx_raw)
-        except (TypeError, ValueError):
-            logger.warning("[%s] 对账台账条目畸形，丢弃: %r", NODE_NAME, entry)
-            continue
-        if idx == -1:
-            continue  # 未声明（计划外/无标签），交给规则②/③
-        # ⚠ 越界判据用**原始步数** planned（不是 planned_actionable）：agent 自报的
-        # step_index 指向的是它看到的那份计划的原始步序，剔除不可执行步骤只影响分母、
-        # 不重排步序。用 actionable 数做上界会把靠后的合法声明误丢（BUG-S7-11-01 修复
-        # 时的头号混淆点）。
-        if not (0 <= idx < planned):
-            logger.warning(
-                "[%s] 对账台账 step_index 越界丢弃: index=%d planned=%d cmd=%s",
-                NODE_NAME, idx, planned,
-                mask_value(" ".join(str(c) for c in (cmd or []))) or "",
-            )
-            continue
-        declared[tuple(str(c) for c in (cmd or []))] = idx
+    # 归属三级（①声明台账 → ②命令归一精确匹配 → ③计划外）的**唯一实现**在
+    # `_declared_step_index` / `_plan_command_index` / `_attribute_effective_runs` 里：
+    # `_build_run_ledger`（明细视图）调用的是**同一组**函数 ⇒ "一本账、两个视图"用的是
+    # 同一把尺子，**不新造第二套匹配**（架构 §19.1 第 2 条 / §19.2）。
+    declared = _declared_step_index(step_ledger, planned)
+    plan_index = _plan_command_index(steps)
+    step_runs, extra_commands = _attribute_effective_runs(effective, declared, plan_index)
 
-    # 归属规则②：计划步骤命令归一索引（冲突时归属靠前步骤，确定性）。
-    plan_index: Dict[Tuple[str, ...], int] = {}
-    for i, step in enumerate(steps):
-        cmd_str = _extract_command_str(step)
-        if not cmd_str:
-            continue
-        for argv, _conn in _split_top_level(cmd_str):
-            if not argv or argv[0] in ("cd", "source", "."):
-                continue
-            key = _normalize_argv_for_match(argv)
-            if key and key not in plan_index:
-                plan_index[key] = i
-
-    step_runs: Dict[int, List[SandboxRunResult]] = {}
-    extra_commands: List[str] = []
-    for r in effective:
-        cmd_t = tuple(str(c) for c in (r.command or []))
-        if cmd_t in declared:  # ① 声明归属
-            step_runs.setdefault(declared[cmd_t], []).append(r)
-            continue
-        key = _normalize_argv_for_match(list(cmd_t))
-        if key in plan_index:  # ② 归一精确匹配兜底
-            step_runs.setdefault(plan_index[key], []).append(r)
-            continue
-        extra_commands.append(" ".join(cmd_t))  # ③ 计划外命令
-
+    # 沿用步（过三道核验且**本轮未重跑**）：它是 `completed` 分子扩围的唯一入口
+    # （M-3，PRD §4.13.7）。🔴 缺省 `carried=None` ⇒ `carried_set` 为空 ⇒ 本函数输出与
+    # 改前**逐字节相同**（本批不接线，接线在 `T-S8-6-5`）。
+    carried_set = _carried_step_indices(carried, planned, actionable_idx, step_runs)
     completed = sum(
         1 for runs in step_runs.values() if all(rr.exit_code == 0 for rr in runs)
-    )
+    ) + len(carried_set)
     attribution_unavailable = bool(effective) and not step_runs and planned > 0
     if attribution_unavailable:
         logger.warning(
@@ -2400,10 +3240,12 @@ def _reconcile_steps(
         # 而是"压根没有可跑的命令"。留在清单里会让 reporting 的 incomplete_execution
         # 标注在 success=True 时照样点火，制造 CP-7.9-3 明令禁止的自相矛盾报告
         # （"判定成功"却横幅说"没跑完"），同时给 coder 一条它变不出命令的伪修复目标。
+        # ⚠ 沿用步同样不进清单：它的产物是**当前有效**的，报成"没跑"会与 `completed`
+        # 自相矛盾（同一批数据、两个视图，必须同向）。
         unexecuted = [
             {"index": i, "step_name": mask_value(_step_display_name(steps[i], i)) or ""}
             for i in range(planned)
-            if i not in step_runs and i in actionable_idx
+            if i not in step_runs and i in actionable_idx and i not in carried_set
         ]
 
     return {
@@ -3837,6 +4679,21 @@ def execution(state: GlobalState) -> dict:
     prep = agent_out.prep  # 可能为 None（agent 未调 prepare / 子图降级）→ 下游 Optional 分支
     run_results = agent_out.run_results
 
+    # 步骤 3.5（S8-13 / T-S8-6-4）：**核验② 的第二个时点 —— 结算复核**（PRD §4.13.7 第 4 条）。
+    # 准入（`_precheck_carryover`，在 `_run_execution_agent` 装配段、agent 动手之前）已核过
+    # 一次"现哈希 == 上轮台账哈希"；这里在 agent **跑完之后**再核一次：准入到结算之间
+    # 产物可能被本轮改写，而那正是"沿用"最容易用错产物的窗口（`AR-S8-17`）。
+    # 🔴 不过 ⇒ 撤销该步"沿用"（不计入分子 + WARNING + 台账注明）。它**不是第四道核验**：
+    # 判据与 ② 逐字相同，只是**再取一次时点**（AC-S8-28 的"删一道只红一道"不许被破坏）。
+    carryover = agent_out.carryover if isinstance(agent_out.carryover, dict) else {}
+    revoked = _settle_carryover(carryover, work_dir)
+    if revoked:
+        logger.warning(
+            "[%s] 结算复核撤销 %d 步沿用（产物在准入之后被改写）: %s",
+            NODE_NAME, len(revoked),
+            ", ".join(str(i + 1) for i in sorted(revoked)),
+        )
+
     # 步骤 3：错误分类。
     feedback = _classify_execution(prep, run_results)
 
@@ -3903,6 +4760,22 @@ def execution(state: GlobalState) -> dict:
     # （架构 §16.3.1 方案 A）。⚠ 不放进 `_decide_conclusion` 里：那个函数只管"判档 + 收编
     # 逐条结论"，形状收编（六道处置）归这一段，职责别混。
     conclusion["result_blocks"] = _collect_result_blocks(_report.get("result_blocks"), _index)
+    # ── 步骤 4.76（S8-13 / T-S8-6-4，架构 §19.1 第 1 条）：**台账唯一写点** ──────────
+    # 明细落 `conclusion["run_ledger"]`（子键，零 TypedDict 改动、零状态契约额度）。
+    # 🔴 **K=1**：整份重建 + 单键覆盖 ⇒ 只留最近一轮（核验只同上轮比、报告只印本轮，
+    #   历史没有消费者）。🔴 **同一事实不落两处**：`step_reconciliation` 不加明细键，
+    #   它仍是同一批数据的聚合投影（两者由同一组归属函数派生）。
+    # ⚠ 必须在这里（判档之后、`_build_execution_result` 之前）：`conclusion` 已成型、
+    #   且随 exec_result 一次 commit ⇒ guard 命中路径复用已落盘结果即含台账，零重算。
+    conclusion["run_ledger"] = _build_run_ledger(
+        plan.get("execution_steps") or [],
+        run_results,
+        agent_out.step_ledger,
+        carryover,
+        revoked,
+        work_dir,
+        int(state.get("fix_loop_count", 0) or 0),
+    )
 
     # 步骤 4.8（sp8 S8-04，T-S8-2-7）：命令全跑通、但档位只有「仅代码跑通」⇒ 改判为
     # NO_VERIFIABLE_OUTPUT —— "跑通了但拿不出可核验产出"是**独立的一种结局**，不该被当成
