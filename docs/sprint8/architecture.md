@@ -2048,7 +2048,7 @@ Found 4 errors in 2 files (checked 27 source files)
    | 待执行节点（`snapshot.next[0]`） | 上界常量（落 `app.py` 模块级） | 默认值 | 依据 |
    |---|---|---|---|
    | **`execution`** | `_WORKER_STALL_TIMEOUT_EXECUTION_S` | **`4 × SANDBOX_EXEC_TIMEOUT` = 7200 s（2 小时）** | 合法执行轮实测 **20–40 分钟**（报告 §3 `D-S8-02`：5 轮、每轮 20–40 分钟）；一个节点内可串多条步骤、每条子进程最多 1800 s ⇒ 2 h = **至少 4 条满额单步**的余量；再长已属"计划失控"，此时"放弃等待"正当（**放弃只改状态、不杀线程**，用户仍可选择继续等或自己 kill） |
-   | **其余全部**（`planning` / `coding` / `paper_analysis` / `resource_scout` / `reporting`，以及 `next` 为空的边角） | `_WORKER_STALL_TIMEOUT_S` | **1800 s（30 分钟）** | 这些节点只有 LLM / 网络调用，实测分钟级；`D-S8-04` 的 revise 卡 15 分钟正属此类 |
+   | **其余全部**（`planning` / `coding` / `paper_analysis` / `resource_scout` / `reporting`）⟦2026-11-21 订正（`T-S8-6-2` D-2）：原把"**`next` 为空的边角**"也划进本档，与同节"**不传 `pending_node` ⇒ 长界**"直接冲突；`next` 为空时**无节点名可传** ⇒ 实现按**长界（保守）**，且 R4「`next` 空」先行、该情形根本到不了 R6/R7，实测影响为零⟧ | `_WORKER_STALL_TIMEOUT_S` | **1800 s（30 分钟）** | 这些节点只有 LLM / 网络调用，实测分钟级；`D-S8-04` 的 revise 卡 15 分钟正属此类 |
 
 3. **为什么 7200 是"派生"而不是"共用同一个数"**：`SANDBOX_EXEC_TIMEOUT` 是**单条子进程**的上界，本常量是**节点**的上界，语义不同、量级差 4 倍。写 `4 * SANDBOX_EXEC_TIMEOUT` 让"调沙箱超时"**按比例**跟着走（这是**期望的**耦合方向）；把两个数写成同一个才是错的（那会出现"改沙箱超时＝改界面等待"）。⇒ 旧句"不得与 `SANDBOX_EXEC_TIMEOUT` 合并"**仍然有效**，它禁的是"同一个数"，不是"按倍数派生"。
 
@@ -2073,7 +2073,7 @@ Found 4 errors in 2 files (checked 27 source files)
 - ⚠ **如实登记**：**非 execution 侧的 1800 抓不住那一晚的"15 分钟没返回"**（它抓的是"永不返回"）；**execution 侧要 2 小时才放弃** ⇒ 真卡在 execution 里会"静默更久"。这两条都是 `R-S8-32` 方向上的**明示代价**，不是疏漏；用户随时可以手工 kill（既有权利，不新增入口）。
 - **校准纪律**：每次触发都把"上界值 + 已用时长 + 当时节点"写进日志与卡片留痕（AC-S8-32④）；若真跑观测到**正常**轮次逼近对应上界，**先调大那一个常量**，不改结构（与 `A-S8-12` 同款）。
 
-**落点（现查）**：`app.py:139-162`（三件套：再加 `_WORKER_STARTED_AT` / `_WORKER_ABANDONED` / `_WORKER_RETRIES` 三张进程内映射 + **两个上界常量**，**同一把锁**）；`:143-146` `_register_worker`（记 `started_at`、清 abandoned、累加 retries）；`:149-156` `_unregister_worker`（**只删 `started_at`，保留 abandoned 直至新一代登记**）；`:515-524` `has_active_worker`（单点定义 + **新增可选形参 `pending_node`**）；`:332-366` `resume_with` 与 `:610-636` `resume_task` 的临界区（**只读放弃标记**，判据改为"未放弃"，**不得**在锁内调 `has_active_worker`）；四个状态推导调用点补传待执行节点（`:558` / `:595` / `execution_monitor.py:979` / `:1027`）。
+**落点（现查）**：`app.py:139-162`（三件套：再加 `_WORKER_STARTED_AT` / `_WORKER_ABANDONED` / `_WORKER_RETRIES` 三张进程内映射 + **两个上界常量**，**同一把锁**）；`:143-146` `_register_worker`（记 `started_at`、清 abandoned、累加 retries）⟦2026-11-21 订正（`T-S8-6-2` D-3）：`_register_worker` **只有 `start_task` 一个调用点** ⇒ "累加"在结构上做不到；实现取"**新任务清零、`resume_with` / `resume_task` 各 +1**"，故 `§19.8` 的 K = **续跑累计次数**（`T-S8-6-3` 按此消费）⟧；`:149-156` `_unregister_worker`（**只删 `started_at`，保留 abandoned 直至新一代登记**）；`:515-524` `has_active_worker`（单点定义 + **新增可选形参 `pending_node`**）；`:332-366` `resume_with` 与 `:610-636` `resume_task` 的临界区（**只读放弃标记**，判据改为"未放弃"，**不得**在锁内调 `has_active_worker`）；四个状态推导调用点补传待执行节点（`:558` / `:595` / `execution_monitor.py:979` / `:1027`）。
 
 **被否的替代路**：①独立监视线程（上表）；②节点内（上表）；③给 LLM 调用加 `request_timeout` 当作"根因修复"（`D-S8-04` 根因**未定位**，跨全项目影响，且 PRD 明令不承诺根治；**如实登记为将来的治因方向**，本 Sprint 不做、不声称）；④把超时写成 state 让报告显示（污染幂等重放，见 §19.8）。
 

@@ -85,6 +85,8 @@
 | `python3 -m pytest` | `No module named pytest`（系统 python3 没装） |
 | `python xxx.py` | **系统裸 `python` 是 Python 2**，跑 py3 脚本报 `SyntaxError: Non-ASCII character ... no encoding declared` |
 
+🔴 **计时别用 `time.monotonic()` 做断言**：Windows 上它走 `GetTickCount64`、分辨率只有 **15.625 ms**（2026-11-21 实测：连续 5000 次调用只出现 1 个不同值）⇒ "上界回拨恰好 1800 s"会正好落在 `elapsed == 1800.0` 的边界上，**该红的变异不红**（`T-S8-6-2` 首次实测即踩到，改成 `perf_counter()` 才复绿）。⇒ 计时用 `time.perf_counter()`（QPC，~100 ns）；写用例时**别假设任何时钟分辨率**。
+
 新建虚拟环境时用 `sys.executable -m venv`，不要用裸 `python`/`python3`。
 
 ---

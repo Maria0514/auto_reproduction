@@ -976,7 +976,10 @@ def render() -> None:
         if (
             awaiting_token is not None
             and current_token == awaiting_token
-            and controller.has_active_worker(thread_id)
+            # [S8-14/T-S8-6-2] 补传待执行节点（架构 §19.6 裁定 1bis：判定在状态推导侧）。
+            and controller.has_active_worker(
+                thread_id, controller.get_phase(thread_id).get("active_node")
+            )
         ):
             _render_awaiting_transition()
             st_autorefresh(interval=STREAMLIT_POLL_INTERVAL, key="execution_poll")
@@ -1024,7 +1027,9 @@ def render() -> None:
     #     → 进程重启后的孤儿在途任务（登记表必空）→ 停轮询 + 显式续跑（架构 §4.1 R7）。
     phase = controller.get_phase(thread_id)
     active_node = phase.get("active_node") if isinstance(phase, dict) else None
-    if active_node is not None and not controller.has_active_worker(thread_id):
+    # [S8-14/T-S8-6-2] 补传待执行节点（watchdog 分档判据，架构 §19.6 裁定 1bis）：
+    # "到点放弃"之后本条件成立 ⇒ R7 卡片出现、按钮可点（面 A 的出口）。
+    if active_node is not None and not controller.has_active_worker(thread_id, active_node):
         _render_orphan_task_card(controller, thread_id, state, active_node)
         return
 

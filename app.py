@@ -31,6 +31,7 @@ import json
 import logging
 import sqlite3
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -40,6 +41,7 @@ from langgraph.types import Command
 from config import (
     CHECKPOINT_DB_PATH,
     PROJECT_ROOT,
+    SANDBOX_EXEC_TIMEOUT,
     STREAMLIT_PAGE_EXECUTION,
     STREAMLIT_PAGE_INPUT,
     STREAMLIT_PAGE_PROGRESS,
@@ -139,27 +141,140 @@ def _refresh_llm_config_set(llm_config_set: LLMConfigSet) -> LLMConfigSet:
 _THREAD_WORKERS: Dict[str, threading.Thread] = {}
 _THREAD_WORKERS_LOCK = threading.Lock()
 
+# ======================================================================
+# [S8-14/T-S8-6-2] watchdog：三张进程内映射 + 两个等待上界常量
+# （架构 §19.6 裁定 1bis / 2 / 3；与 _THREAD_WORKERS **同一把锁**）
+# ======================================================================
+# "放弃等待"是**进程内推导量**，不写 checkpoint、不新增第八种状态（架构 §19.8）：
+#     - _WORKER_STARTED_AT：thread_id → 当代 worker 的登记时刻（**与线程对象分开存**，
+#       否则用例无法在"线程真的活着"的前提下回拨耗时）；
+#     - _WORKER_ABANDONED：thread_id → 判定"到点放弃"的时刻（一代一条，新一代登记时清）；
+#     - _WORKER_RETRIES：thread_id → 续跑累计发起次数（start_task 起新任务清零，
+#       resume_with / resume_task 各 +1；§19.8 卡片留痕行的 K 直接取它）。
+_WORKER_STARTED_AT: Dict[str, float] = {}
+_WORKER_ABANDONED: Dict[str, float] = {}
+_WORKER_RETRIES: Dict[str, int] = {}
+
+# 等待上界（秒）—— 🔴 两个常量都落 app.py 模块级、**都不进 config.py**（PRD §4.12.3 红线）。
+# 🔴 判定按"待执行节点"分两档（架构 §19.6 裁定 1bis），**不按调用类型分**：
+#     - 非 execution 节点（planning / coding / paper_analysis / …）⇒ 短界 1800 s；
+#     - execution 节点 ⇒ 长界 7200 s —— **派生**自 SANDBOX_EXEC_TIMEOUT（只读不改），
+#       合法执行轮实测 20–40 分钟，单一 1800 会误杀（R-S8-32）。
+# ⚠ 两个数值**待 Maria 确认（PRD §9.6 M-1）**；确认后只改这两个常量，不改结构。
+_WORKER_STALL_TIMEOUT_S = 1800.0
+_WORKER_STALL_TIMEOUT_EXECUTION_S = 4 * SANDBOX_EXEC_TIMEOUT
+
+
+def _node_stall_timeout(pending_node: Optional[str]) -> float:
+    """待执行节点 → 该 worker 的等待上界（两档，架构 §19.6 裁定 1bis）。
+
+    ``pending_node == "execution"`` ⇒ 长界；其余节点 ⇒ 短界；
+    🔴 **不传（None）⇒ 长界（保守）** —— 防"调用点漏传把 execution 误杀"。
+    """
+    if pending_node is None or pending_node == "execution":
+        return _WORKER_STALL_TIMEOUT_EXECUTION_S
+    return _WORKER_STALL_TIMEOUT_S
+
+
+def _begin_worker_generation_locked(thread_id: str, *, retry: bool) -> None:
+    """登记新一代 worker 的进程内记账（**调用方必须已持有 `_THREAD_WORKERS_LOCK`**）。
+
+    - ``started_at`` 重置：新一代从零起算上界（否则继承上一代的已用时长，立刻被判超时）；
+    - 清 ``abandoned``：架构 §19.6 —— "保留 abandoned 直至新一代登记"；
+    - ``retries``：``retry=False``（start_task 起新任务）清零，``True``（resume_with /
+      resume_task 续跑）累加 1。
+
+    ⚠ 计时用 ``time.perf_counter()``（QPC，~100 ns 分辨率）：Windows 上 ``time.monotonic()``
+    是 ``GetTickCount64``、分辨率 **15.625 ms**，会让"回拨恰好 1800 s"落在
+    ``elapsed == 1800.0`` 上 ⇒ 边界判定不可区分（`AC-S8-33①-b` 的构造要求"越短界"可判）。
+    """
+    _WORKER_STARTED_AT[thread_id] = time.perf_counter()
+    _WORKER_ABANDONED.pop(thread_id, None)
+    if retry:
+        _WORKER_RETRIES[thread_id] = _WORKER_RETRIES.get(thread_id, 0) + 1
+    else:
+        _WORKER_RETRIES[thread_id] = 0
+
+
+def _worker_alive_locked(thread_id: str) -> bool:
+    """私有纯判据：登记表命中 ∧ ``is_alive()`` ∧ **未放弃**（**调用方必须已持锁**）。
+
+    服务两处（一个抽象，架构 §19.8 实现纪律 2）：
+        - ``has_active_worker``（公开包装，状态推导侧）；
+        - ``resume_with`` / ``resume_task`` 的临界区 —— 🔴 ``threading.Lock`` **不可重入**，
+          临界区内**不得**调 ``has_active_worker``（会自锁、进程当场挂住）。
+    本判据**只看"是否已放弃"这一个标记，不做时间判定**（并发闸只读结果，架构 §19.6）。
+    """
+    thread = _THREAD_WORKERS.get(thread_id)
+    if thread is None or not thread.is_alive():
+        return False
+    return thread_id not in _WORKER_ABANDONED
+
+
+def _worker_expiry_locked(
+    thread_id: str, pending_node: Optional[str]
+) -> Optional[Tuple[float, float, Optional[str]]]:
+    """纯判据：当代 worker 是否已越过等待上界（**调用方必须已持锁**；不写映射、不记日志）。
+
+    返回 ``None`` = 未到点；否则 ``(上界值, 已用时长, 当时节点)`` —— 由
+    ``has_active_worker`` 落 ``_WORKER_ABANDONED`` + 一次性 WARNING（架构 §19.6 裁定 2）。
+
+    保守边界：线程不存在 / 已终止 / **已放弃** / 无 ``started_at``（老登记）⇒ ``None``。
+    """
+    thread = _THREAD_WORKERS.get(thread_id)
+    if thread is None or not thread.is_alive() or thread_id in _WORKER_ABANDONED:
+        return None
+    started_at = _WORKER_STARTED_AT.get(thread_id)
+    if started_at is None:
+        return None
+    timeout_s = _node_stall_timeout(pending_node)
+    elapsed_s = time.perf_counter() - started_at
+    if elapsed_s <= timeout_s:
+        return None
+    return (timeout_s, elapsed_s, pending_node)
+
+
+def _pending_node_of(snapshot) -> Optional[str]:
+    """``snapshot.next[0]`` = 待执行节点（watchdog 分档判据）；next 为空 ⇒ ``None``。"""
+    next_ = getattr(snapshot, "next", None) or ()
+    return next_[0] if next_ else None
+
 
 def _register_worker(thread_id: str, thread: threading.Thread) -> None:
-    """登记 thread_id → worker 线程（start_task / resume_with 起线程前调用）。"""
+    """登记 thread_id → worker 线程（start_task 起线程前调用）。
+
+    [S8-14/T-S8-6-2] 同批记 ``started_at``（上界起算点）、清 ``abandoned``、``retries`` 清零。
+    """
     with _THREAD_WORKERS_LOCK:
         _THREAD_WORKERS[thread_id] = thread
+        _begin_worker_generation_locked(thread_id, retry=False)
 
 
 def _unregister_worker(thread_id: str, thread: threading.Thread) -> None:
     """worker 线程结束时注销（仅当登记的仍是自己才删——避免误删后续 resume 覆盖的新线程）。
 
     在 _worker_run / _resume_run 的 finally 调用，保证登记表反映真实存活（架构 §5 纪律）。
+
+    [S8-14/T-S8-6-2] 只删 ``started_at``；``abandoned`` / ``retries`` **保留**直至新一代登记
+    （架构 §19.6：放弃标记要在"线程已死、尚未续跑"的窗口里继续生效）。
     """
     with _THREAD_WORKERS_LOCK:
         if _THREAD_WORKERS.get(thread_id) is thread:
             del _THREAD_WORKERS[thread_id]
+            _WORKER_STARTED_AT.pop(thread_id, None)
 
 
 def _reset_for_tests() -> None:
-    """清空进程级 worker 登记表（R-S6-A4：用例间 thread_id 泄漏防护）。"""
+    """清空进程级 worker 登记表 + watchdog 三张映射（R-S6-A4：用例间泄漏防护）。
+
+    [S8-14/T-S8-6-2] 三张新映射必须同批清空：否则 ``abandoned`` / ``started_at`` 跨用例残留，
+    后续用例会静默返 ``False`` 或被误判超时（`test_sprint6_s6_01_controller.py:298-316`）。
+    """
     with _THREAD_WORKERS_LOCK:
         _THREAD_WORKERS.clear()
+        _WORKER_STARTED_AT.clear()
+        _WORKER_ABANDONED.clear()
+        _WORKER_RETRIES.clear()
 
 
 # ======================================================================
@@ -351,15 +466,18 @@ class GraphController:
             name=f"graph-resume-{thread_id}",
         )
         # 第三道防线：进程级原子 check-and-set（check 与 set 同一临界区）。
+        # [S8-14/T-S8-6-2] R-S8-47：判据改为"存活 ∧ 未放弃"——"到点放弃"之后按钮必须点得动，
+        # 否则会静默无反应（界面已 rerun、resume 却返回 False）。
+        # 🔴 临界区内**不得**调 has_active_worker（Lock 不可重入 ⇒ 自锁），只读私有纯判据。
         with _THREAD_WORKERS_LOCK:
-            existing = _THREAD_WORKERS.get(thread_id)
-            if existing is not None and existing.is_alive():
+            if _worker_alive_locked(thread_id):
                 logger.warning(
                     "[resume:%s] 已有存活 worker，拒绝重复 resume（防跨 tab / 双击重放）",
                     thread_id,
                 )
                 return False
             _THREAD_WORKERS[thread_id] = thread
+            _begin_worker_generation_locked(thread_id, retry=True)
         with self._lock:  # 实例侧兼容 shim（既有 _join_worker / 测试读点）。
             self._workers[thread_id] = thread
         thread.start()
@@ -512,16 +630,44 @@ class GraphController:
             return f"{interrupt_id}:{fingerprint}"
         return None
 
-    def has_active_worker(self, thread_id: str) -> bool:
-        """该 thread 是否有**存活** worker 线程（进程级登记表只读，架构 §1.2 第三道 / §5）。
+    def has_active_worker(
+        self, thread_id: str, pending_node: Optional[str] = None
+    ) -> bool:
+        """该 thread 是否有**在推进**的 worker 线程（进程级登记表只读，架构 §1.2 第三道 / §5）。
 
-        判定 = 模块级 ``_THREAD_WORKERS`` 命中 ∧ 线程 ``.is_alive()``。服务两处（一个抽象）：
-            - UI 换代过渡态判定（token 相同 ∧ 有存活 worker → "处理中"，否则视为换代）；
+        判定 = 「``_THREAD_WORKERS`` 命中 ∧ ``.is_alive()`` ∧ **未放弃**」（架构 §19.6 裁定 1bis/2）。
+        ``is_alive()`` 只回答"线程还在不在"，回答不了"它还动不动"（架构 §18.5 事实 A/B）；
+        因此补一个**时间上界**：``now - started_at > 该节点对应的上界`` ⇒ **放弃等待 + 落状态 +
+        留痕**（置 ``_WORKER_ABANDONED`` + 一次性 WARNING），随后状态推导自然落 R7、R7 卡片出现、
+        用户可用既有「继续执行」重试。
+
+        🔴 **到点只放弃等待，不打断线程**：Python 线程无法安全终止，禁止一切"杀线程"路
+        （架构 §19.6 裁定 2）；也**不往 checkpoint 写任何东西**——状态是推导量。
+        🔴 ``pending_node`` 是 ``snapshot.next[0]``；**不传 ⇒ 按长界（保守）**，
+        防"调用点漏传把 execution 误杀"。语义服务两处（一个抽象）：
+            - UI 换代过渡态判定（token 相同 ∧ 有在推进的 worker → "处理中"）；
             - §4 任务状态推导"在途 vs 孤儿"（进程重启后登记表必空 → next 非空即孤儿）。
         """
+        alive = False
+        expired: Optional[Tuple[float, float, Optional[str]]] = None
         with _THREAD_WORKERS_LOCK:
-            thread = _THREAD_WORKERS.get(thread_id)
-        return bool(thread is not None and thread.is_alive())
+            alive = _worker_alive_locked(thread_id)
+            if alive:
+                expired = _worker_expiry_locked(thread_id, pending_node)
+                if expired is not None:
+                    # 一次性：marker 一旦落下，后续调用走 _worker_alive_locked 的"未放弃"
+                    # 分支早退，不会重复告警。
+                    _WORKER_ABANDONED[thread_id] = time.perf_counter()
+            # 返回值 = 「存活 ∧ 未放弃」；到点刚落的 marker 当场生效 ⇒ 本次即返回 False。
+            reached = alive and thread_id not in _WORKER_ABANDONED
+        if expired is not None:
+            timeout_s, elapsed_s, node = expired
+            logger.warning(
+                "[watchdog:%s] 后台线程等待超上界，放弃等待（不杀线程、不写 checkpoint）："
+                "上界=%.0fs 已用=%.0fs 当时节点=%s",
+                thread_id, timeout_s, elapsed_s, node or "未提供（按长界）",
+            )
+        return reached
 
     def get_phase(self, thread_id: str) -> Dict:
         """只读推导在途阶段（架构 §6.1，S6-02）：``{active_node, current_step}``。
@@ -553,9 +699,13 @@ class GraphController:
         """组装 snapshot + worker 存活 → derive_task_status（R1~R7，S6-07，架构 §4.1）。
 
         单 thread 的状态推导入口（重连路由 / 列表页共用）。R1（快照不存在）返回 None。
+
+        [S8-14/T-S8-6-2] 补传待执行节点 ``snapshot.next[0]``（watchdog 分档判据，架构 §19.6
+        裁定 1bis 第 4 条："判定在状态推导侧"）。
         """
         snapshot = self._main_graph.get_state(_make_config(thread_id))
-        return derive_task_status(snapshot, self.has_active_worker(thread_id))
+        return derive_task_status(
+            snapshot, self.has_active_worker(thread_id, _pending_node_of(snapshot)))
 
     def list_threads(self) -> List[Dict]:
         """只读枚举 checkpoints 库全部 thread → 状态 + 论文标识（S6-07，架构 §4.3）。
@@ -591,8 +741,10 @@ class GraphController:
             thread_id = row[0]
             try:
                 snapshot = self._main_graph.get_state(_make_config(thread_id))
+                # [S8-14/T-S8-6-2] 补传待执行节点（watchdog 分档判据，架构 §19.6 裁定 1bis）。
                 status = derive_task_status(
-                    snapshot, self.has_active_worker(thread_id))
+                    snapshot,
+                    self.has_active_worker(thread_id, _pending_node_of(snapshot)))
                 if status is None:
                     continue  # R1：不列出
                 values = getattr(snapshot, "values", None) or {}
@@ -614,8 +766,12 @@ class GraphController:
         checkpoint 重启在途节点，**该节点从头重放、其间命令/调用重新发生**（产品红线：
         推进须用户显式触发，列表页"挂回"绝不调用本方法）。
 
-        并发防护（与 §1.2 第三道防线同一闸门）：进程级原子 check-and-set——已有存活 worker
+        并发防护（与 §1.2 第三道防线同一闸门）：进程级原子 check-and-set——已有**在推进**的 worker
         → 拒绝（返回 False），防 TOCTOU / 重复续跑。成功发起 → True。
+
+        [S8-14/T-S8-6-2] R-S8-47：判据改为"存活 ∧ **未放弃**"——"到点放弃"正是本按钮出现的
+        现场，闸门若只认 ``is_alive()`` 就会"按钮在、点了没反应"（更坏：静默）。🔴 临界区内
+        **不得**调 ``has_active_worker``（Lock 不可重入 ⇒ 自锁），只读私有纯判据。
         """
         thread = threading.Thread(
             target=self._resume_task_run,
@@ -624,12 +780,12 @@ class GraphController:
             name=f"graph-resume-{thread_id}",
         )
         with _THREAD_WORKERS_LOCK:
-            existing = _THREAD_WORKERS.get(thread_id)
-            if existing is not None and existing.is_alive():
+            if _worker_alive_locked(thread_id):
                 logger.warning(
                     "[resume_task:%s] 已有存活 worker，拒绝重复续跑", thread_id)
                 return False
             _THREAD_WORKERS[thread_id] = thread
+            _begin_worker_generation_locked(thread_id, retry=True)
         with self._lock:
             self._workers[thread_id] = thread
         thread.start()
