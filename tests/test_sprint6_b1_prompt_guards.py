@@ -74,16 +74,23 @@ class TestCP151PlanningPromptGuard:
         # ②在对应 sprint 的 dev-plan 留档表新增/换发一行写清变更原因；③跑一次验红
         # （临时改 body → 变红）。
         #
-        # 当前基线：sp8 S8-01 扩围一次性静态变更后（主体长 7168 字符 / 14152 字节，
-        # 2026-08-08，T-S8-1b-2）。变更内容 = 第 5 节 expected_output 增「产出文件相对
+        # ⟦2026-11-21 / T-S8-6-6 第 2 次换发（批次 6）⟧ 当前基线：主体长 **7584 字符 /
+        # 14998 字节**。变更内容 = S8-12 单步预算：第 5 节 execution_steps 三元组升为
+        # 四元组（+ estimated_minutes）+ 新增【单步时长预算：每一步的目标执行时间不超过
+        # 20 分钟】硬约束段（依据句：沙箱单条命令的执行超时是 1800 秒、留 10 分钟余量）+
+        # 【输出格式】示例同步 +1 键 + 收尾纪律补一句 estimated_minutes。主体零论文级
+        # 动态变量（\d{4}\.\d{4,5} 零命中、零 URL）。⚠ 换发前该门当场变红
+        # （b83e05728769ec8e → 0d211cefb7f281c8），报错原文见 sprint8 dev-plan §15.1
+        # 本行与 `docs/sprint8/test-reports/2026-11-21_t-s8-6-6-w7-budget.md` §4。
+        # 前一基线 b83e05728769ec8e（7168 字符 / 14152 字节，2026-08-08，T-S8-1b-2，
+        # = S8-01 扩围一次性静态变更）：第 5 节 expected_output 增「产出文件相对
         # 代码目录路径」写法要求 + deliverables 语义由"最低交付基准线"扩为"本次复现应当
         # 落地的产物" + 新增【本篇论文的达标线：success_criteria 字段】整段（三条约束：
         # 只写本篇达标线不改分级含义 / 必须点名论文具体指标或结论 / 禁空话）+【输出格式】
-        # 同步 +1 键。⚠ 换发前该门当场变红（ef6d267030fd2a0c → b83e05728769ec8e），
-        # 这一次红即"门有牙"的活体证明（三件套第②件，sprint8 dev-plan §12 第 6 条）。
-        # 前一基线 ef6d267030fd2a0c（5900 字符 / 11168 字节，S7-10）；
-        # 再前一基线 a7cad88cdb205c5f（5424 字符，S7-08）。
-        EXPECTED_HASH = "b83e05728769ec8e"
+        # 同步 +1 键。
+        # 再前一基线 ef6d267030fd2a0c（5900 字符 / 11168 字节，S7-10）；
+        # 更早 a7cad88cdb205c5f（5424 字符，S7-08）。
+        EXPECTED_HASH = "0d211cefb7f281c8"
 
         assert actual_hash == EXPECTED_HASH, (
             f"planning prompt 主体字节已变更（当前：{actual_hash}，基线：{EXPECTED_HASH}）"

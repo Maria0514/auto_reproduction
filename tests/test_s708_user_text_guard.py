@@ -115,6 +115,11 @@ _GUARDED_CONSTANTS: Tuple[Tuple[str, str], ...] = (
     # === Sprint 8 批次 1b 新增（S8-01 扩围 / S8-11 三道护栏）===
     # S8-11 / T-S8-1b-3：护栏 3 第六条警示的文案，与 W4/W5 同一条通道直达用户。
     ("core.plan_checks", "_W6_MESSAGE"),
+    # === Sprint 8 批次 6 新增（S8-12 单步预算，T-S8-6-6）===
+    # W7（第 7 类警示）的文案，与 W4/W5/W6 同一条通道（审核页 st.warning）直达用户。
+    # 该常量在 T-S8-6-6 时已存在、只是**未进表**（报告
+    # `2026-11-21_t-s8-6-6-w7-budget.md` §9-(f) 交 6-8 按本文件维护语义补登）。
+    ("core.plan_checks", "_W7_MESSAGE"),
     # S8-01 / T-S8-1b-4：护栏 1 —— 计划审核页顶部只读展示的小节标题与兜底句。
     ("ui.pages.plan_review", "_SUCCESS_CRITERIA_HEADING"),
     ("ui.pages.plan_review", "_SUCCESS_CRITERIA_FALLBACK"),
@@ -194,10 +199,13 @@ _GUARDED_CONSTANTS: Tuple[Tuple[str, str], ...] = (
 #   ⇒ 提为具名常量 ⇒ 加进本表 ⇒ 计数同步 +1），**不是放宽，是按机制走一遍守门评审**。
 #   ⚠ `EXPECTED_TERM_LABELS_N` 本批**零改动**（批次 1b 不碰 `ui/term_map.py`）；
 #   它的目标值由批次 3 的 T-S8-3-1 / T-S8-3-10 精确定档，**届时的现值是 18 不是 15**。
+#   ⟦2026-11-21 批次 6（T-S8-6-6）：加 `core.plan_checks._W7_MESSAGE` 一条 ⇒
+#   具名常量 **63**、合计 **108**（term_map **45** + 常量 **63**）；W7 文案经审核页
+#   `st.warning` 直达用户，属本守门收录判据。仍按机制走一遍守门评审，**不是放宽**。⟧
 # --------------------------------------------------------------------------- #
 EXPECTED_TERM_LABELS_N: int = 45
-EXPECTED_CONSTANTS_N: int = 62
-EXPECTED_N: int = EXPECTED_TERM_LABELS_N + EXPECTED_CONSTANTS_N  # == 107
+EXPECTED_CONSTANTS_N: int = 63
+EXPECTED_N: int = EXPECTED_TERM_LABELS_N + EXPECTED_CONSTANTS_N  # == 108
 
 # 既有守门黑名单的核心词（只做"没被掏空"的下界校验，
 # 不写成相等——日后清理那 16 处时 `_BLACKLIST` 可能合法扩充）。

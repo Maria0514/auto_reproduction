@@ -344,13 +344,25 @@ def _projection(out: Dict[str, Any]) -> str:
         ③ 任何**新增的 state 键**（投影是白名单，白名单外的键写什么都看不见）。
     ⇒ 改为**整份节点输出的黑名单式快照**：除已知易变字段外一律纳入比对，
     新增键自动被覆盖（白名单→黑名单是强度提升，不是放宽）。
+
+    ⟦2026-11-21 批次 6（`T-S8-6-4` / `T-S8-6-5` 新增 `conclusion.run_ledger`）⟧
+    在"已知易变字段"里**整键排除 `conclusion.run_ledger`**：它的 `ended_at` 与各步
+    `ended_at` 是**墙钟**，两次构造必然差几百微秒 ⇒ 不排除就时红时绿（本机 12 次里
+    绿过 1 次，主控 2026-11-21 裁定 + 6-6 报告 §7.3 的 A/B 实测）。
+    ⚠ **只排 `execution_result.runtime_seconds` 不够** —— `run_ledger` 是**另一个**携带
+    墙钟的结构；摘掉这**一个键**后三组场景连跑 3 轮 **9/9 确定性相等**。
+    排除范围**仅此一个键**（`conclusion` 其余键仍逐一比对）。
     """
     scrubbed: Dict[str, Any] = {}
     for key, value in (out or {}).items():
         if key == "execution_result" and isinstance(value, dict):
-            scrubbed[key] = {
-                k: value[k] for k in sorted(value) if k not in ("runtime_seconds",)
-            }
+            inner = {k: value[k] for k in sorted(value) if k not in ("runtime_seconds",)}
+            conclusion = inner.get("conclusion")
+            if isinstance(conclusion, dict) and "run_ledger" in conclusion:
+                inner["conclusion"] = {
+                    k: conclusion[k] for k in sorted(conclusion) if k != "run_ledger"
+                }
+            scrubbed[key] = inner
         elif key == "fix_loop_history" and isinstance(value, list):
             scrubbed[key] = [
                 {k: r[k] for k in sorted(r) if k != "timestamp"}

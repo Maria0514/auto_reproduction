@@ -680,11 +680,17 @@ def test_cp_6_6_7_execution_prompt_hash_untouched_by_tool_layer_change() -> None
     输出契约换发（`metrics` 移除 + 四字段新增）、补两个只读工具说明。
     ⚠ S7-10 关注面（内联写码 / `cd` 表述 / 不得写代码文件）**照旧零触碰**，
     下方正负向用例仍是活体证明 —— 工作纪律 1~6 一字未动即为其证。
+
+    ⚠ ⟦Sp8 / 批次 6 第五次换发（T-S8-6-4，2026-11-21）⟧ `60549c438adb3714` →
+    `6670dbc420657ef2`（3767 → 3929 字符 / 7805 → 8213 字节）。改的是**冻结区主体**：
+    新增工作纪律 7 的静态语义约束段（沿用只认代码白名单 / 必须披露 / 不得自报入分子）；
+    ⚠ 白名单数据走 HumanMessage 动态段、不进主体（`R-PC4`）。与
+    `tests/test_sprint5_t14_execution_prompt.py` 的基线**同一值同步换发**。
     """
     import hashlib
 
     actual = hashlib.sha256(_EXECUTION_BODY.encode("utf-8")).hexdigest()[:16]
-    assert actual == "60549c438adb3714", (
+    assert actual == "6670dbc420657ef2", (
         f"execution 冻结区又变了（{actual}）—— 改冻结区必须走哈希三件套"
         "（重算写死 + dev-plan §48.1 留档 + 验红）"
     )
@@ -1008,7 +1014,14 @@ def test_ac_s7_53_no_repo_path_is_undisturbed() -> None:
     """AC-S7-53②（反向守门，防"改过头"）：无仓库路径的复现**行为与本批之前一致**。
 
     从零实现的计划里既不会 `cd` 进仓库、也不会内联写码 ⇒ 本批新增的 W4/W5 一条都
-    不该冒出来，警示集合必须与本批之前逐字相同（只有 W1/W2/W3 的既有判定）。
+    不该冒出来；既有判定里 W3 照旧出现。
+
+    ⚠ ⟦2026-11-21 批次 6 换发（`T-S8-6-6` 的 W7 / 主控裁定 (a)）⟧ 本 fixture 的第 2 步是
+    `python train.py --epochs 1` 且**没写** `estimated_minutes` ⇒ 它**本来就是** W7（第 7 类
+    警示）的正向现场，警示集合由 `["W3"]` 变为**精确的 `["W3", "W7"]`**。
+    🔴 **不得**反过来给 fixture 补 `estimated_minutes`（那会把"新功能上线"伪装成"测试没
+    变"），也**不得**缩 `_TRAINING_KEYWORDS` 去掉 `train`（`train` 是 `D-S8-01` 真实现场的
+    核心词，去掉 W7 就废了）。仍是**精确列表相等**，未改子集 / 长度判定。
     """
     from_scratch_plan = {
         "data_preparation": ["下载 digits 数据集"],
@@ -1021,8 +1034,9 @@ def test_ac_s7_53_no_repo_path_is_undisturbed() -> None:
         "expected_results": [{"description": "loss 应收敛", "trend": None}],
     }
     warnings = plan_checks.check_plan(from_scratch_plan, {})
-    # 无仓库 + 有 data_preparation + 无 dataset 资源 ⇒ 本批之前就恒产 W3，且仅 W3。
-    assert _rules(warnings) == ["W3"], (
+    # 无仓库 + 有 data_preparation + 无 dataset 资源 ⇒ 既有 W3；第 2 步命中 W7 的训练
+    # 关键词且未声明预计耗时 ⇒ W7。两者都是精确判定，集合必须逐字相等。
+    assert _rules(warnings) == ["W3", "W7"], (
         f"无仓库路径的警示集合被本批改动扰动了：{_rules(warnings)}"
     )
 

@@ -92,11 +92,21 @@ _FROZEN_FUNCTION_HASHES: Dict[str, str] = {
     # **其余 4 行哈希不变**（逐行现场复算确认）：`_completion_insufficient` /
     #   `_apply_incomplete_execution` / `_reconcile_steps` / `_audit_declared_steps`。
     #
+    # ⟦Sp8 / 批次 6 换发（`T-S8-6-5`，2026-11-21）⟧ 上一句的"其余 4 行不变"**只对
+    #   `T-S8-2-12` 当时成立**；批次 6 的 M-3 改动了 `_reconcile_steps`（函数还在）⇒
+    #   **该行留在表内、只换哈希值**：`a837711c28f2bbbf` → `4d14f0532fcf1daf`。
+    #   变更内容 = 新增可选形参 `carried`（沿用步下标集合，缺省 `None` ⇒ 输出与改前
+    #   逐字节相同）+ `completed` 加 `len(carried_set)`（M-3：沿用步计入完成度）+
+    #   `unexecuted_steps` 排除沿用步 + 归属三级函数抽出去与 `_build_run_ledger` 同源
+    #   （"一本账、两个视图"用同一把尺子）。⚠ 改前该行当场红，报错原文
+    #   「_reconcile_steps 源码已变更（当前：4d14f0532fcf1daf，基线：a837711c28f2bbbf）」。
+    #   🔴 **不是删行、不是"不少于"、不是"任选其一"**——行还在这张表里，只换值。
+    #
     # 🔴 红线（AC-S8-21 原文）：**禁止整表删除、禁止改成「不少于」来规避。**
     "_completion_insufficient": "a8b5d4c33c7fcfba",
     "_apply_incomplete_execution": "8f2563c160c41cf9",
     "_build_execution_result": "c19be60025adcd8a",
-    "_reconcile_steps": "a837711c28f2bbbf",
+    "_reconcile_steps": "4d14f0532fcf1daf",
     "_audit_declared_steps": "e45f8adf2406ab43",
 }
 

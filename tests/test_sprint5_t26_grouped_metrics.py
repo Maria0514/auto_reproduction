@@ -279,9 +279,12 @@ def test_cp_2_6_4_main_constructor_all_new_keys(monkeypatch, tmp_path):
     # ⟦T-S8-2-12 换发⟧ 原 `er["metrics_groups"] == {}`：键已删 ⇒ 改查 `conclusion`。
     # ⚠ 它**不是空 dict**：`_decide_conclusion` 每回合必产五键（无汇报时档位落
     # 「仅代码跑通」）⇒ 精确断言它的键集合（比原来的 "== {}" 更强，不是放宽）。
+    # ⟦2026-11-21 批次 6（`T-S8-6-7`）⟧ `conclusion` 顶层**+1 键 `run_ledger`**（台账
+    # 明细视图 + 两个代码指纹子键都在它**内部**，顶层只多这一个键）⇒ 五键 → **六键**；
+    # 仍是精确集合相等，**没有换成子集判定、也没有放宽**（只换不弱化）。
     assert set(er["conclusion"]) == {
         "level", "goal_checks", "evidence_ledger",
-        "level_evidence_ids", "result_blocks",
+        "level_evidence_ids", "result_blocks", "run_ledger",
     }
     assert er["degraded_credentials"] == []
 

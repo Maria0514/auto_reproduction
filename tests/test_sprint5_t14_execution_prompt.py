@@ -241,7 +241,15 @@ def test_cp_6_2_1_execution_prompt_body_byte_baseline():
     # 改动内容 = 新增四档语义段 + 判定纪律三句重写 + 输出契约换发（`metrics` 移除、
     # `conclusion_level`/`goal_checks`/`evidence`/`result_blocks` 新增）+ 两个只读工具说明。
     # 改 prompt 时两处门**同时当场红**，打出「当前 60549c438adb3714 / 基线 80862b25e3b926b0」。⟧
-    EXPECTED_HASH = "60549c438adb3714"
+    #
+    # ⟦Sp8 / 批次 6 第五次换发（T-S8-6-4，2026-11-21）：`60549c438adb3714` → `6670dbc420657ef2`
+    # （3767 → 3929 字符 / 7805 → 8213 字节）。变更内容 = 执行侧提示词主体新增**工作纪律 7**
+    # 的静态语义约束段（沿用只认代码白名单 / 必须披露「其中沿用 K 步」/ 不得把沿用步自报
+    # 进分子，S8-13 / M-3）。⚠ 白名单的**数据**走 `_build_execution_agent_context` 的
+    # HumanMessage 动态段（`R-PC4` 字节幂等），**不进主体** —— 主体只多这段规则文本。
+    # 改 prompt 后**两处门同时当场红**，打出「当前：6670dbc420657ef2，基线：
+    # 60549c438adb3714」（`CP-6.4-10` 活体证明）。⟧
+    EXPECTED_HASH = "6670dbc420657ef2"
 
     assert actual_hash == EXPECTED_HASH, (
         f"execution prompt 主体字节已变更（当前：{actual_hash}，基线：{EXPECTED_HASH}）"
