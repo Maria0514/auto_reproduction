@@ -1870,7 +1870,7 @@ Found 4 errors in 2 files (checked 27 source files)
 |---|---|---|
 | 状态推导 R7 | `app.py:206-212`：`next_` 非空 ∧ 无 interrupt ∧ `has_active_worker` 假 ⇒ `TASK_STATUS_INTERRUPTED`；徽标 `:223`「已中断」 | ✅ 覆盖 `next=('execution',)` ∧ `interrupts=0` |
 | 任务列表枚举 | `app.py:560-608` `list_threads` 逐 thread 调 `derive_task_status`（`:594-595`） | ✅ 列表里会显示「已中断」+「挂回」 |
-| 挂回路由 | `app.py:786-798` `_route_for_status`：`interrupted` **落执行监控页**（`:798`）；`task_list.py:57-72` 只写 `thread_id` + `?task=` + 路由，**绝不推进** | ✅ 路由正确 |
+| 挂回路由 | `app.py:785-799` `_route_for_status`：`interrupted` **落执行监控页**（`:799` **兜底 return**；`:798` 是 awaiting 分支内的 return）⟦2026-11-21 主控现查订正（`T-S8-6-1` D-2）：原记 `:786-798` / interrupted 落 `:798` —— `def` 实在 `:785`，`:798` 只对 `dev_loop` / `user_input` 两类等待输入生效⟧；`task_list.py:57-72` 只写 `thread_id` + `?task=` + 路由，**绝不推进** | ✅ 路由正确 |
 | 监控页 case 分发 | `execution_monitor.py:1022-1029` **case⑥ter**：`active_node 非空 ∧ 无存活 worker` ⇒ `_render_orphan_task_card` | ✅ **卡片在监控页就有，不只在列表页** |
 | R7 卡片本体 | `execution_monitor.py:886-921`：标题「任务已中断（可继续）」+「▶️ 继续执行」按钮（`:912`）→ `resume_task`（`:913-917`） | ✅ 按钮存在且已接线 |
 | 重启后能否自动回到该任务 | `paper_input.py:477` 开任务时写 `st.query_params["task"]`；`app.py:802-837` `_restore_from_query_params` 在**每个 session 首次加载**按 `?task=` 重连并路由（`app.py:880`） | ✅ **F5 / 进程重启后同一个 URL 会自动回到监控页**，不需要"先离开当前页" |
@@ -1901,7 +1901,7 @@ Found 4 errors in 2 files (checked 27 source files)
 ### 18.4 结论（写死，决定批次 6 的工作量与风险）
 
 1. 🔴 **面 B = 补判定**：给"存活 worker"这一个**输入**补上界（到点放弃 ⇒ 归为"无存活 worker" ⇒ R7）。**不补展示**（链路已通，只订正卡片里预设立因的文案），**不补登记表清理**（三条 `finally` 已覆盖，`is_alive()` 已兜住死条目）。
-2. 🔴 **由此得出一条必须如实登记的推论**：**`AC-S8-33` 的正向构造在当前代码上已经通过** —— 判定（`app.py:206-212`）、卡片（`execution_monitor.py:886-921`）、路由（`app.py:798`）、控件计数（无新增控件）四处都已落地。⇒ 若批次 6 只照 PRD 字面做"识别半截态"，**交付物在开工之前就存在了，这条 AC 没有牙**。它真正的新增物只有两件：
+2. 🔴 **由此得出一条必须如实登记的推论**：**`AC-S8-33` 的正向构造在当前代码上已经通过** —— 判定（`app.py:206-212`）、卡片（`execution_monitor.py:886-921`）、路由（`app.py:799`）、控件计数（无新增控件）四处都已落地。⇒ 若批次 6 只照 PRD 字面做"识别半截态"，**交付物在开工之前就存在了，这条 AC 没有牙**。它真正的新增物只有两件：
    - ① `has_active_worker` 的**"到点放弃"**语义（**= 面 A 的同一机制**，§19.6）；
    - ② 卡片**文案与留痕不再预设立因**（§19.8）。
 3. 🔴 ⇒ **面 A 与面 B 的工作量不是两份，面 B 的前置就是面 A。** PRD §4.14.6 把两条并成一条的判断是**对的**，但理由要换成这一条（原文给的是"时间维 / 空间维"的产品理由，不是可复核的机制理由）。
@@ -1935,7 +1935,7 @@ Found 4 errors in 2 files (checked 27 source files)
 **裁定（四问四答）**：
 1. **落哪**：`ExecutionResult.conclusion["run_ledger"]`（§0.1：不新增状态键）。**唯一写点**是新函数 `_build_run_ledger`，在 `_reconcile_steps` 之后、`conclusion` 组装处（`execution.py:3899-3905` 那一段）一次写入。
 2. **同一本还是两本 —— 一本账、两个视图**：`run_ledger` 是**明细**（每步一条），`step_reconciliation` 仍是**同一批数据的聚合投影**（`planned` / `planned_actionable` / `executed` / `completed` / `unexecuted_steps` / `extra_commands` / `attribution_unavailable`）。两者**由同一份 `run_results` + `step_ledger` + 准入白名单派生**，匹配尺子仍是 `_reconcile_steps` 那三级（`execution.py:2299`），**不新造第二套匹配**。⚠ **不给 `step_reconciliation` 加明细键**：同一事实落两处必漂移，而 `completed` 是 `_completion_insufficient` 的**单点谓词**入参（`execution.py:2446`）。
-3. **跨修复轮可读怎么保证**：`state["execution_result"]` 在 `execution → coding → execution` 之间**不被清**（`coding.py:481` 只读、`:758` 明确"不写 execution_result"）⇒ 下一轮入口天然拿得到上一轮的 `conclusion.run_ledger`。⚠ 这是**唯一**的跨轮通道，**不得**再开第二个（不开 `GlobalState` 新键、不开磁盘旁账）。
+3. **跨修复轮可读怎么保证**：`state["execution_result"]` 在 `execution → coding → execution` 之间**不被清**（`coding.py:481` 只读、`:758` 明确"不写 `fix_loop_count`"）⟦2026-11-21 主控现查订正（`T-S8-6-1` D-3）：原把 `:758` 记作"不写 execution_result"，实际那条注释说的是 must-fix-2 的 `fix_loop_count`；**结论不变**——`coding.py` 对 `execution_result` 全文只读（`:481`）、零写⟧⇒ 下一轮入口天然拿得到上一轮的 `conclusion.run_ledger`。⚠ 这是**唯一**的跨轮通道，**不得**再开第二个（不开 `GlobalState` 新键、不开磁盘旁账）。
 4. **体积**：**K=1**（只留最近一轮，单键覆盖）。逐条估算：每步 ≈ 步骤名 + 归一命令串（`mask_value` 后）+ 声明产物路径 + 64 字符 sha256 + 状态/来源/理由 ≈ **300 B**；N≤12 ⇒ **≈ 4 KB / 轮**。若按 20 轮累加 ≈ 80 KB —— 仍低于 `AR-S8-11` 算过的最坏 144 KB/次，但**没有任何消费者**（核验只同上轮比、报告只印本轮）⇒ **不留历史**。**不做"最近 K 轮环形缓冲"**（反过度工程：K=1 已满足全部消费需求）。
 
 **落点（现查）**：
@@ -2084,7 +2084,7 @@ Found 4 errors in 2 files (checked 27 source files)
 **裁定（逐问）**：
 1. **检测在哪执行：哪都不新增 —— 它是 `derive_task_status` 的推导产物，三处观察点已经全覆盖。**
    - 列表页枚举：`app.py:560-608`（`:594-595` 调 `derive_task_status`）；
-   - 单 thread 状态 / 挂回路由：`app.py:552-558` `get_task_status` → `:786-798` `_route_for_status`；
+   - 单 thread 状态 / 挂回路由：`app.py:552-558` `get_task_status` → `:785-799` `_route_for_status`；
    - 监控页每次 rerun：`execution_monitor.py:971`（interrupt 分支）+ `:1025-1029`（case⑥ter）。
    - **不落"启动时扫一遍"**：进程启动时没有 UI 触发，扫全库要新增启动钩子 + 每 thread 一次 `get_state`（20 次反序列化，`app.py:557` 那条读路径的成本已知），而**扫出来的结果与"用户进页面时现算"完全一致** ⇒ 纯成本、零收益。
 2. **动不动 R7 链：不动。** 优先级顺序 `R1 > R2 > R3 > R5 > R4 > R6 > R7`（`app.py:181` 注释现文）一字不动；**只改 R6 / R7 的输入**（`has_active_worker` 补"到点放弃"）。⇒ 这是"给既有输入补一个取值"，**不是"在链上加分支"**——后者才是 `Q-S8-17②` 担心的那种风险面。
