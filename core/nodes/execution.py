@@ -56,7 +56,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from langchain_core.messages import (
     AIMessage,
@@ -2523,6 +2523,17 @@ _STEP_ORIGIN_CARRY: str = "沿用上轮"
 #: 展示与比对，不承担抗碰撞职责；真正的抗碰撞由逐文件完整 sha256 承担。
 _CODE_FINGERPRINT_HEX_LEN: int = 16
 
+#: 代码指纹**排除的路径段**（任一命中即跳过，**递归判定、大小写不敏感**）。
+#: 主控 2026-11-21 裁定（`T-S8-6-7` / M-4 口径补丁）：`.venv` 这类**环境目录**不是"复现代码"，
+#: 把它们算进指纹会让**装依赖**改动指纹（与复现代码无关）；真跑现场实测 5436 个 `.py` 里
+#: **5400 个在项目自建 `.venv` 里** ⇒ 单轮 3.4 s（冷读 58 s）。
+#: 🔴 **代价如实登记**：依赖版本变化**不再**移动指纹（= 一个盲区）；对外表述**不得**声称
+#: 指纹覆盖运行环境。口径只有"路径段"这一个维度 —— **不按文件大小排除**、不限制扩展名之外的量纲。
+_CODE_FINGERPRINT_EXCLUDE_DIRS: FrozenSet[str] = frozenset({
+    ".venv", "venv", "env", "__pycache__", ".git", ".mypy_cache",
+    ".pytest_cache", "site-packages", "node_modules",
+})
+
 #: `expected_output` 里"形如文件路径"的 token。扩展名必须**以字母开头**——否则
 #: `0.945` / `3.11.9` 这类数值会被当成文件路径（声明产物里混进一个数字是最容易发生的
 #: 误判）。⚠ 已知局限：中文文件名解析不出来（规划提示词已要求路径用 ASCII），如实登记。
@@ -2643,17 +2654,19 @@ def _artifact_fingerprint(
 def _code_fingerprint(code_output_dir: str) -> Optional[str]:
     """「这批产物对应哪版代码」的可读值（`T-S8-6-7` / `M-4` 裁定 9，落 `run_ledger`）。
 
-    计算口径逐字按 M-4：
-      1. **递归**收集 `code_output_dir` 下所有 `*.py`，按**相对路径**（posix 串）排序
-         —— 排序是稳定值的一部分：不排序的话同一个目录两次运行可能给出不同指纹，
-         而报告里那句"结论基于代码指纹 X"就不成立了；
+    计算口径（M-4 + 主控 2026-11-21 的口径补丁）：
+      1. **递归**收集 `code_output_dir` 下所有 `*.py`，**跳过环境目录**
+         （`_CODE_FINGERPRINT_EXCLUDE_DIRS`，按**路径段**判定、递归、大小写不敏感），
+         再按**相对路径**（posix 串）排序 —— 排序是稳定值的一部分：不排序的话同一个目录
+         两次运行可能给出不同指纹，而报告里那句"结论基于代码指纹 X"就不成立了；
       2. 逐个取**内容** sha256（流式 1 MiB 分块，沿 `_artifact_fingerprint` 同一块大小）；
       3. 对 `"相对路径\\0内容 sha256"` 的连接串再取 sha256，**取前 16 位 hex**。
 
     🔴 **为什么是代码指纹而不是"上轮/本轮"**（M-4 的核心）：要回答的问题不是"这批产物
     是哪一轮写的"，而是"**这批产物还配不配当前这份代码**"。改了一个被 `import` 的
     `utils.py`、而命令串里根本没写它，三道核验（`R-S8-34`）看不见 —— 代码指纹看得见。
-    🔴 **只读 `*.py`**：不哈希 `embedding.csv` 这类几十 MB 的产物（成本守门见报告实测）。
+    🔴 **只读 `*.py`**：不哈希 `embedding.csv` 这类几十 MB 的产物；**跳过环境目录**：
+    `.venv` 里的 5400 个依赖包 `.py` 既不是"复现代码"，又让"装依赖"变成"代码变了"。
     🔴 **失败不伪造**：目录缺失 / IO 异常 ⇒ 返回 `None` ＋ WARNING（已知 bug 模式 #3：
     禁静默吞错）。调用方据此落 `None`，报告按"未知"渲染 —— **不许**拿空串或常量顶替。
     """
@@ -2666,19 +2679,37 @@ def _code_fingerprint(code_output_dir: str) -> Optional[str]:
         if not base.is_dir():
             logger.warning("[%s] 代码指纹跳过：目录不存在 %s", NODE_NAME, base_raw)
             return None
-        files = sorted(
-            (p for p in base.rglob("*.py") if p.is_file()),
-            key=lambda p: p.relative_to(base).as_posix(),
-        )
+        # `os.walk` + **在下降前剪枝**（不是收集后过滤）：`.venv` 的 5400 个文件连
+        # `stat` 都不做 —— 否则"排除"只省了哈希、没省遍历。
+        pairs: List[Tuple[str, Path]] = []
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [
+                d for d in dirnames if d.casefold() not in _CODE_FINGERPRINT_EXCLUDE_DIRS
+            ]
+            for name in filenames:
+                if not name.casefold().endswith(".py"):
+                    continue
+                path = Path(dirpath) / name
+                if not path.is_file():
+                    continue
+                rel = os.path.relpath(path, base).replace(os.sep, "/")
+                # 理论上剪枝已保证不含排除段；显式再判一次，防"相对路径归一"引入的意外。
+                if any(
+                    part.casefold() in _CODE_FINGERPRINT_EXCLUDE_DIRS
+                    for part in rel.split("/")[:-1]
+                ):
+                    continue
+                pairs.append((rel, path))
     except OSError as exc:  # 扫描失败 ⇒ 未知，不猜
         logger.warning("[%s] 代码指纹扫描失败（按未知处理）: %s", NODE_NAME, exc)
         return None
 
+    pairs.sort(key=lambda item: item[0])
+
     started = time.perf_counter()
     overall = hashlib.sha256()
     try:
-        for path in files:
-            rel = path.relative_to(base).as_posix()
+        for rel, path in pairs:
             content = hashlib.sha256()
             with path.open("rb") as fh:
                 while True:
@@ -2697,7 +2728,7 @@ def _code_fingerprint(code_output_dir: str) -> Optional[str]:
     fingerprint = overall.hexdigest()[:_CODE_FINGERPRINT_HEX_LEN]
     logger.info(
         "[%s] 代码指纹 %s（%d 个 *.py，耗时 %.1f ms）",
-        NODE_NAME, fingerprint, len(files), (time.perf_counter() - started) * 1000.0,
+        NODE_NAME, fingerprint, len(pairs), (time.perf_counter() - started) * 1000.0,
     )
     return fingerprint
 
