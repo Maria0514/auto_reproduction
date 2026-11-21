@@ -883,21 +883,87 @@ def _render_awaiting_transition() -> None:
     st.caption("处理中：后台正在消费你的提交，状态转移后本页自动更新。")
 
 
+def _orphan_watchdog_trace(
+    thread_id: str, active_node: object
+) -> Optional[Dict[str, Optional[int]]]:
+    """[S8-14/T-S8-6-3] R7 卡片**留痕**只读取数：上界值 / 已用时长 / 续跑次数 K。
+
+    `T-S8-6-2` 的 watchdog 已在**日志**里留痕（上界值 / 已用时长 / 当时节点 / thread_id）；
+    本函数把同一批数取给**界面**（`AC-S8-32⑥`「日志与界面都留痕」），且**不新增控件**：
+    消费方把它塞进既有 `st.caption`（`st.caption` 属于文案、不是交互控件 ⇒ `AC-S8-33③`
+    的控件逐类计数不变）。
+
+    三个数全部**只读**、零写入、零新映射：
+        - **上界值**（分钟）= ``app._node_stall_timeout(active_node)`` 换算 ⇒ **分档**：
+          execution 节点 120 分钟、其余节点 30 分钟（**不写死 30**，`T-S8-6-2` §14 提示 1）；
+        - **已用时长**（分钟）= ``_WORKER_ABANDONED``（到点放弃的时刻）− ``_WORKER_STARTED_AT``
+          ⇒ **与 watchdog WARNING 的 ``已用=`` 同源同刻**（用"放弃时刻"而不是"当前时刻"，
+          卡片重渲染时不会越看越长）；线程已注销（无 ``started_at``）⇒ 该项缺省不显示；
+        - **K** = ``app._WORKER_RETRIES``（**续跑累计次数**；`T-S8-6-2` D-3：新任务清零、
+          ``resume_with`` / ``resume_task`` 各 +1）。
+
+    🔴 **无"放弃"记录 ⇒ 返回 None**：跨进程的停在途孤儿（新进程里登记表与三张映射天然
+    为空）**不臆造**"系统上一次等了 N 分钟"这类未发生的事实；展示层异常一律吞为 None。
+    """
+    try:
+        # 懒导入：app 在模块加载期导入本页（循环导入防线，同本文件 _get_controller 范式）。
+        import app as _app
+    except Exception:  # pragma: no cover - 只读展示：取不到就整段不显示，绝不崩页面
+        return None
+    abandoned_at = getattr(_app, "_WORKER_ABANDONED", {}).get(thread_id)
+    if abandoned_at is None:
+        return None
+    timeout_s = float(_app._node_stall_timeout(str(active_node) if active_node else None))
+    started_at = getattr(_app, "_WORKER_STARTED_AT", {}).get(thread_id)
+    elapsed_s = (abandoned_at - started_at) if started_at is not None else None
+    return {
+        "limit_minutes": max(1, int(round(timeout_s / 60.0))),
+        "elapsed_minutes": (
+            None if elapsed_s is None else max(1, int(round(elapsed_s / 60.0)))
+        ),
+        "retries": int(getattr(_app, "_WORKER_RETRIES", {}).get(thread_id, 0) or 0),
+    }
+
+
 def _render_orphan_task_card(
     controller, thread_id: str, state: Dict[str, Any], active_node: object
 ) -> None:
-    """[§4.2/R7 孤儿在途卡片] next 非空 ∧ 无 interrupt ∧ 无存活 worker（进程重启）→ 终态卡片。
+    """[§4.2/R7 孤儿在途卡片] next 非空 ∧ 无 interrupt ∧ 无存活 worker → 终态卡片。
+
+    [S8-14/T-S8-6-3] 面 B **无独立代码**：识别（`derive_task_status` R7）、卡片、按钮、
+    `resume_task` 接线都是既有能力，本任务只做两件事（架构 §19.8 裁定 3 / §18.4）：
+        1. **文案不预设立因**：删掉写死的"进程已重启、后台执行线程已不在"前提——它对
+           **同一进程内**"到点放弃"的半截态是**错的前提**（架构 §18.2 末 / §18.5；
+           旧句全文见本任务报告 §2 的改前/改后对照）；
+        2. **留痕可见**：上界值 / 已用时长 / 续跑次数 K 进**既有** `st.caption`（非控件）。
+    🔴 **零新增控件**：`st.text_input` / `st.text_area` / 按钮的**数量与种类与改前逐一相同**
+    （`AC-S8-33③`；PRD §2 非目标 #8）。
 
     产品红线：**挂回=展示现状，推进须显式触发**。展示当前在途节点 + 显式「继续执行」按钮
-    （文案明示重放语义）+ **停轮询**（仅用户动作可改变，不注册 autorefresh）。续跑动作
-    `resume_task` 由批次 4（T-S6-4-3）实现——本批渲染卡片 + 按钮骨架，按钮接线在批次 4。
+    （文案明示重放语义）+ **停轮询**（仅用户动作可改变，不注册 autorefresh）。
     """
     node_disp = humanize("node", str(active_node)) if active_node else "未知阶段"
     st.title("论文自动复现 — 任务已中断（可继续）")
+    # 正文四句：**不预设立因**（"可能是…也可能是…"是显式假设，不是断言）；
+    # 四个用户可见禁词与内部字段名零命中（清单见架构 §19.8 裁定 3 的"禁止出现"行）。
     st.warning(
-        f"该任务在「{node_disp}（{active_node}）」阶段中断（进程重启，后台执行线程已不在）。"
-        "任务未失败，但不会自动推进——需要你显式点击「继续执行」才会从断点重新执行。"
+        f"这个任务在「{node_disp}」阶段停住了。"
+        "可能是后台线程长时间没有返回（例如被数据库锁或外部调用卡住），"
+        "也可能是程序被关闭时正好停在这一步。"
+        "任务并没有结束，也不会自动推进。"
+        "需要你点「继续执行」从断点重新执行。"
     )
+    # [S8-14/T-S8-6-3] 留痕行：**st.caption（不是控件）**。三个数全来自 T-S8-6-2 的
+    # watchdog 记账；无"到点放弃"记录（跨进程孤儿 / 老页面）⇒ 整段不显示，不臆造事实。
+    watchdog = _orphan_watchdog_trace(thread_id, active_node)
+    if watchdog is not None:
+        limit_minutes = int(watchdog["limit_minutes"] or 0)
+        retries = int(watchdog["retries"] or 0)
+        trace = f"系统上一次等了 {limit_minutes} 分钟仍无返回，已停止等待；"
+        trace += f"本次是第 {retries} 次继续。" if retries >= 1 else "本次是首次继续。"
+        if watchdog["elapsed_minutes"] is not None:
+            trace += f"实际已等待约 {int(watchdog['elapsed_minutes'])} 分钟。"
+        st.caption(trace)
     with st.container(border=True):
         st.markdown("### 📌 当前现状")
         st.markdown(f"**在途节点**：{node_disp}（`{active_node}`）")
@@ -906,7 +972,7 @@ def _render_orphan_task_card(
             st.markdown(f"**最近记录阶段（current_step）**：{humanize('node', str(current_step))}")
     st.caption(
         "点击「继续执行」将从断点节点重新执行——其间的命令 / 工具调用会**重新发生**"
-        "（LangGraph 从 checkpoint 重放到断点，属既有语义）。"
+        "（沿用既有断点重放语义）。"
     )
     # 批次 3 渲染骨架 + 按钮；resume_task 续跑实现落批次 4（T-S6-4-3），此处接线。
     if st.button("▶️ 继续执行", key="btn_orphan_resume", use_container_width=True):
