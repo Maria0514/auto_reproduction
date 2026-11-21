@@ -3165,6 +3165,40 @@ def _carried_step_indices(
     return out
 
 
+def _settled_carried_indices(
+    carryover: Optional[Dict[str, Any]],
+    revoked: Optional[Dict[int, str]],
+) -> set:
+    """**M-3 分子入口**（`T-S8-6-5`）：代码白名单 **减去** 结算复核撤销的沿用步下标。
+
+    🔴 **唯一来源 = 准入段 `_precheck_carryover` 的确定性白名单**（过三道核验的步）。
+    agent 在 `<result>` / 消息里自报的任何"我跳过了哪几步"**都不进这里**（PRD §4.13.7
+    第 3 条）——那正是 `R-S7-49` 的假绿入口。白名单是**代码算的**，agent 只能决定
+    "白名单里的步要不要重跑"，决定不了"谁能入账"（Maria 裁定 4 一字不改）。
+
+    🔴 **结算复核撤销的步必须掉出去**（PRD §4.13.7 第 4 条）：准入到结算之间产物被
+    改写 ⇒ 该步不再算完成 ⇒ 分子回落 ⇒ 封顶② 重新点火。这是 `_settle_carryover`
+    在**分子**侧的唯一作用点；它不是第四道核验，只否掉 ② 已经否过的那件事的第二个时点。
+
+    ⚠ **"本轮未重跑"的过滤不在这里**：那要先知道归属（`step_runs`），由下游
+    `_carried_step_indices` 统一做——本函数只负责"谁在名单上"。
+    畸形输入一律空集（保守方向：宁可重跑，不可凭空加分）。
+    """
+    if not isinstance(carryover, dict):
+        return set()
+    raw_whitelist = carryover.get("whitelist")
+    if not isinstance(raw_whitelist, (list, tuple, set, frozenset)):
+        return set()
+    out = {
+        idx for idx in raw_whitelist
+        if isinstance(idx, int) and not isinstance(idx, bool)
+    }
+    for idx in (revoked or {}):
+        if isinstance(idx, int) and not isinstance(idx, bool):
+            out.discard(idx)
+    return out
+
+
 def _reconcile_steps(
     plan_steps: Optional[List[Any]],
     run_results: List[SandboxRunResult],
@@ -3198,7 +3232,8 @@ def _reconcile_steps(
     **本轮未重跑**的沿用步下标集合。它**只影响** `completed`（分子）与
     `unexecuted_steps`（沿用步不是"没跑"），**不影响** `planned` / `planned_actionable` /
     `executed` / `extra_commands` / `attribution_unavailable`。🔴 **缺省 `None` ⇒ 输出与
-    本批改前逐字节相同**（接线在 `T-S8-6-5`，本批只建账与核验）。
+    建账批（`T-S8-6-4`）改前逐字节相同**；生产调用点在 `T-S8-6-5` 接线，传入的是
+    `_settled_carried_indices`（代码白名单 − 结算复核撤销）。
     ⚠ `attribution_unavailable` 的保守语义**一个字没动**（`AR-S8-18`）：沿用步**不是**
     归属来源，全零归属仍然是"无法归属"，不会被折成"已完成"。
     """
@@ -3222,7 +3257,8 @@ def _reconcile_steps(
 
     # 沿用步（过三道核验且**本轮未重跑**）：它是 `completed` 分子扩围的唯一入口
     # （M-3，PRD §4.13.7）。🔴 缺省 `carried=None` ⇒ `carried_set` 为空 ⇒ 本函数输出与
-    # 改前**逐字节相同**（本批不接线，接线在 `T-S8-6-5`）。
+    # 建账批改前**逐字节相同**（`R-S8-42` 的兼容面）；生产侧由 `_settled_carried_indices`
+    # 传入"代码白名单 − 结算复核撤销"，**agent 自报不进这条通道**。
     carried_set = _carried_step_indices(carried, planned, actionable_idx, step_runs)
     completed = sum(
         1 for runs in step_runs.values() if all(rr.exit_code == 0 for rr in runs)
@@ -4710,8 +4746,23 @@ def execution(state: GlobalState) -> dict:
     # ⚠ S7-11（T-S7-7-6）：**调用位置前移**（原在 4.75 之后）——步骤 4.7 的完整度改判
     # 需要它的产出。_reconcile_steps 函数体一行未改，两条既有契约（在
     # _build_execution_result 之前完成、只调一次）均保持。
+    # 步骤 4.6 的入参（S8-13 / T-S8-6-5，**M-3**）：沿用步的**入账名单**——代码白名单
+    # 减去结算复核撤销的步。🔴 这是 `completed` 分子扩围的**唯一**数据来源：名单只有一个
+    # 来源（准入段 `_precheck_carryover` 的确定性白名单），agent 在 `<result>` 里自报的
+    # "我跳过了哪几步"**不参与**（PRD §4.13.7 第 3 条；否则回到 `R-S7-49` 的假绿）。
+    # 🔴 结算复核撤销的步在这里就掉出去 ⇒ 分母不变、分子回落 ⇒ 封顶② 重新点火
+    # （PRD §4.13.7 第 4 条）。
+    carried_for_recon = _settled_carried_indices(carryover, revoked)
+    if carried_for_recon:
+        logger.info(
+            "[%s] 沿用步入账：%d 步（白名单 %d 步 − 结算撤销 %d 步）",
+            NODE_NAME, len(carried_for_recon),
+            len(carryover.get("whitelist") or []), len(revoked),
+        )
+
     step_reconciliation = _reconcile_steps(
         plan.get("execution_steps") or [], run_results, agent_out.step_ledger,
+        carried_for_recon,
     )
 
     # 步骤 4.65（S7-11，T-S7-7-5）：自报归属防伪留痕——完成度采信 agent 自报的
