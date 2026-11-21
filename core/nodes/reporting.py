@@ -988,6 +988,14 @@ def _render_goal_checks(conclusion: Dict[str, Any]) -> List[str]:
     return lines
 
 
+#: 台账二值归属里「沿用上轮」的字面量（`AC-S8-30①`）。**权威定义在
+#: `core/nodes/execution._STEP_ORIGIN_CARRY`**；⚠ 本模块**不 import execution**（带 LLM 的
+#: 重模块，会破"reporting 纯读、零 LLM"红线，同上方四档字面量的处置）⇒ 这里保留同值副本；
+#: 两处走散的防线是 `T-S8-6-7` 自测里的**跨模块等值断言**（不一致 ⇒ 报告把沿用步全看成
+#: "本轮执行"、沿用清单恒"无"）。本常量是**数据字面量**、不直接印给用户 ⇒ 不进术语守门。
+_STEP_ORIGIN_CARRY: str = "沿用上轮"
+
+
 def _render_step_reconciliation(exec_result: Any) -> List[str]:
     """"步骤对账"节（AC-S5-10 渲染部分 + AC-S5-12 截断声明）。
 
@@ -997,6 +1005,17 @@ def _render_step_reconciliation(exec_result: Any) -> List[str]:
       如实展示 ``extra_commands`` 原始命令清单——红线：禁"0 步未执行"式误导；
     - ``budget_truncated=True`` → 截断显式声明；
     - 旧 checkpoint 快照（无对账数据且未截断，R-6）→ 整节省略，不崩。
+
+    `T-S8-6-7`（`M-4`）：在同一节里补两块**只读**披露，不新增渲染原语、不新增交互：
+      1. 「已完成 N/M 步，**其中沿用 K 步**」——`K` 与台账里「沿用上轮」的条数**同源**，
+         **不**从 `result_blocks` / `goal_checks` 另算（同一事实只从一个地方读）；
+      2. **一行代码指纹说明** + 沿用清单（步骤名 + 该步完成时点；无沿用 ⇒ 显式"无"）。
+    🔴 **不按"上轮 / 本轮"叙述**（M-4）：报告不摊内部轮次账，只说"结论基于哪份代码的产物，
+    本轮代码指纹是什么，其中几步未重跑"。⇒ 本段里**不得**出现"上轮"（台账归属字面量
+    "沿用上轮"是内部数据值，不进报告正文）、也不得出现"上轮跑的 / 本轮跑的"这类对比叙述。
+    🔴 **旧快照兼容**（`CP-6.7-5`）：`run_ledger` 缺失 ⇒ 第 2 块**整段跳过**（不补"无"——
+    "无沿用"是一个需要证据的事实，没有台账就没有这个证据），不崩；台账在但缺
+    `code_fingerprint` ⇒ 按"未知"渲染并如实写"该轮未记录代码指纹"，**不伪造值**。
     """
     result = exec_result if isinstance(exec_result, dict) else {}
     recon = result.get("step_reconciliation")
@@ -1004,6 +1023,19 @@ def _render_step_reconciliation(exec_result: Any) -> List[str]:
     budget_truncated = result.get("budget_truncated") is True
     if recon is None and not budget_truncated:
         return []
+
+    # 台账是**唯一**数据源（`AC-S8-30` / 架构 §19.1 报告披露落点）：沿用条数与清单、
+    # 两个代码指纹全部从 `conclusion.run_ledger` 读，不从结果块或回验节另取。
+    conclusion = result.get("conclusion")
+    conclusion = conclusion if isinstance(conclusion, dict) else {}
+    ledger = conclusion.get("run_ledger")
+    ledger = ledger if isinstance(ledger, dict) else None
+    raw_steps = ledger.get("steps") if ledger is not None else None
+    raw_steps = raw_steps if isinstance(raw_steps, list) else []
+    carried = [
+        rec for rec in raw_steps
+        if isinstance(rec, dict) and rec.get("origin") == _STEP_ORIGIN_CARRY
+    ]
 
     lines: List[str] = []
     lines.append("## 步骤对账")
@@ -1043,9 +1075,15 @@ def _render_step_reconciliation(exec_result: Any) -> List[str]:
                     f"，其中 {planned - denominator} 步没有可执行的命令、不计入完成度"
                     if planned > denominator else ""
                 )
+                # `AC-S8-30②` / `CP-6.7-3`：K 与台账「沿用上轮」的条数**同源**（同一次读），
+                # 且必须与"已完成 N/M"**同处**印出。上轮台账缺失时不印这个数（无从得知，
+                # 印 0 就是把"不知道"伪装成"没有"）。
+                carried_note = (
+                    f"，其中沿用 {len(carried)} 步" if ledger is not None else ""
+                )
                 lines.append(
-                    f"- 已完成 {completed}/{denominator} 步（计划 {planned} 步"
-                    f"{skipped_note}{executed_note}；"
+                    f"- 已完成 {completed}/{denominator} 步{carried_note}"
+                    f"（计划 {planned} 步{skipped_note}{executed_note}；"
                     "\"已完成\"= 该步归属的全部命令均成功退出）。"
                 )
             unexecuted = recon.get("unexecuted_steps") or []
@@ -1067,6 +1105,63 @@ def _render_step_reconciliation(exec_result: Any) -> List[str]:
                 for cmd in extra:
                     lines.append(f"    - `{_md_escape_inline(cmd)}`")
             lines.append("")
+    # ── 沿用披露 + 代码指纹（`T-S8-6-7` / M-4）──────────────────────────────────
+    # 只在**台账存在**时渲染：旧 checkpoint 没有 `run_ledger` ⇒ 整段跳过（`CP-6.7-5`），
+    # 不补"无"、不补空话。台账在但缺 `code_fingerprint` ⇒ 按"未知"渲染，不伪造（`CP-6.7-3`）。
+    if ledger is not None:
+        now_fp = ledger.get("code_fingerprint")
+        now_fp = now_fp.strip() if isinstance(now_fp, str) and now_fp.strip() else None
+        artifacts_fp = ledger.get("artifacts_code_fingerprint")
+        artifacts_fp = (
+            artifacts_fp.strip()
+            if isinstance(artifacts_fp, str) and artifacts_fp.strip() else None
+        )
+        # 没有沿用步 ⇒ 全部产物都是本轮跑出来的 ⇒ 产物对应的代码版本就是本轮这版。
+        # （这一条推导只在"没有沿用步"时成立；有沿用步而台账没记 ⇒ 未知，绝不顶替。）
+        if not carried and artifacts_fp is None:
+            artifacts_fp = now_fp
+        if now_fp is None:
+            lines.append(
+                "> 📌 代码指纹：未知（该轮未记录代码指纹）——"
+                "本次报告无法说明这些产物对应哪一版代码。"
+            )
+        elif artifacts_fp is None:
+            lines.append(
+                f"> 📌 沿用的产物出自未记录代码指纹的版本；本轮代码指纹 `{now_fp}`，"
+                f"其中 **{len(carried)} 步未重跑**。"
+            )
+        elif artifacts_fp != now_fp:
+            lines.append(
+                f"> 📌 结论基于代码指纹 `{artifacts_fp}` 的产物；本轮代码指纹 `{now_fp}`，"
+                f"其中 **{len(carried)} 步未重跑**。"
+            )
+        else:
+            lines.append(
+                f"> 📌 结论基于代码指纹 `{artifacts_fp}` 的产物；本轮代码指纹 `{now_fp}`。"
+            )
+        if carried:
+            lines.append("- 沿用的步骤（这些步骤没有重跑，产物沿用）：")
+            for rec in carried:
+                idx = rec.get("index")
+                no = idx + 1 if isinstance(idx, int) and not isinstance(idx, bool) else "?"
+                name = str(rec.get("step_name") or "").strip() or "（未命名步骤）"
+                ended_at = rec.get("ended_at")
+                when = "未记录"
+                if isinstance(ended_at, (int, float)) and not isinstance(ended_at, bool) \
+                        and ended_at > 0:
+                    try:
+                        when = datetime.fromtimestamp(float(ended_at)).strftime(
+                            "%Y-%m-%d %H:%M:%S"
+                        )
+                    except (OverflowError, OSError, ValueError):
+                        when = "未记录"
+                lines.append(
+                    f"    - 第 {no} 步：{_md_escape_inline(name)}（完成时点 {when}）"
+                )
+        else:
+            # `AC-S8-30②` 硬要求：没有沿用时必须**显式写"无"**，不得静默省略。
+            lines.append("- 沿用的步骤：无。")
+        lines.append("")
     if budget_truncated:
         lines.append("> ⚠️ **执行被截断**：本次执行因轮次预算耗尽被提前结束，"
                      "其后的计划步骤未执行。")

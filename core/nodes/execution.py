@@ -2518,6 +2518,11 @@ _LEDGER_MTIME_MARGIN_S: float = 0.0
 _STEP_ORIGIN_RUN: str = "本轮执行"
 _STEP_ORIGIN_CARRY: str = "沿用上轮"
 
+#: 代码指纹保留的十六进制位数（`T-S8-6-7` / `M-4` 裁定 9）。16 位足够区分"这份产物对应
+#: 哪版代码"，又不至于长到人眼无法比对。⚠ **不是安全边界**：它只用于"两个值是否相同"的
+#: 展示与比对，不承担抗碰撞职责；真正的抗碰撞由逐文件完整 sha256 承担。
+_CODE_FINGERPRINT_HEX_LEN: int = 16
+
 #: `expected_output` 里"形如文件路径"的 token。扩展名必须**以字母开头**——否则
 #: `0.945` / `3.11.9` 这类数值会被当成文件路径（声明产物里混进一个数字是最容易发生的
 #: 误判）。⚠ 已知局限：中文文件名解析不出来（规划提示词已要求路径用 ASCII），如实登记。
@@ -2633,6 +2638,68 @@ def _artifact_fingerprint(
             "size": int(st.st_size),
         }
     return {"items": items, "degraded": degraded, "missing": missing}
+
+
+def _code_fingerprint(code_output_dir: str) -> Optional[str]:
+    """「这批产物对应哪版代码」的可读值（`T-S8-6-7` / `M-4` 裁定 9，落 `run_ledger`）。
+
+    计算口径逐字按 M-4：
+      1. **递归**收集 `code_output_dir` 下所有 `*.py`，按**相对路径**（posix 串）排序
+         —— 排序是稳定值的一部分：不排序的话同一个目录两次运行可能给出不同指纹，
+         而报告里那句"结论基于代码指纹 X"就不成立了；
+      2. 逐个取**内容** sha256（流式 1 MiB 分块，沿 `_artifact_fingerprint` 同一块大小）；
+      3. 对 `"相对路径\\0内容 sha256"` 的连接串再取 sha256，**取前 16 位 hex**。
+
+    🔴 **为什么是代码指纹而不是"上轮/本轮"**（M-4 的核心）：要回答的问题不是"这批产物
+    是哪一轮写的"，而是"**这批产物还配不配当前这份代码**"。改了一个被 `import` 的
+    `utils.py`、而命令串里根本没写它，三道核验（`R-S8-34`）看不见 —— 代码指纹看得见。
+    🔴 **只读 `*.py`**：不哈希 `embedding.csv` 这类几十 MB 的产物（成本守门见报告实测）。
+    🔴 **失败不伪造**：目录缺失 / IO 异常 ⇒ 返回 `None` ＋ WARNING（已知 bug 模式 #3：
+    禁静默吞错）。调用方据此落 `None`，报告按"未知"渲染 —— **不许**拿空串或常量顶替。
+    """
+    base_raw = (code_output_dir or "").strip()
+    if not base_raw:
+        logger.warning("[%s] 代码指纹跳过：code_output_dir 为空", NODE_NAME)
+        return None
+    base = Path(base_raw)
+    try:
+        if not base.is_dir():
+            logger.warning("[%s] 代码指纹跳过：目录不存在 %s", NODE_NAME, base_raw)
+            return None
+        files = sorted(
+            (p for p in base.rglob("*.py") if p.is_file()),
+            key=lambda p: p.relative_to(base).as_posix(),
+        )
+    except OSError as exc:  # 扫描失败 ⇒ 未知，不猜
+        logger.warning("[%s] 代码指纹扫描失败（按未知处理）: %s", NODE_NAME, exc)
+        return None
+
+    started = time.perf_counter()
+    overall = hashlib.sha256()
+    try:
+        for path in files:
+            rel = path.relative_to(base).as_posix()
+            content = hashlib.sha256()
+            with path.open("rb") as fh:
+                while True:
+                    chunk = fh.read(_SNAPSHOT_HASH_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    content.update(chunk)
+            # 用 `\0` 分隔：路径里不可能出现 NUL ⇒ "a/b"+hash 与 "a"+"/b"+hash
+            # 不会拼出同一个串（避免把两个不同目录结构算成同一个指纹）。
+            overall.update(rel.encode("utf-8"))
+            overall.update(b"\0")
+            overall.update(content.hexdigest().encode("ascii"))
+    except OSError as exc:
+        logger.warning("[%s] 代码指纹读取失败（按未知处理）: %s", NODE_NAME, exc)
+        return None
+    fingerprint = overall.hexdigest()[:_CODE_FINGERPRINT_HEX_LEN]
+    logger.info(
+        "[%s] 代码指纹 %s（%d 个 *.py，耗时 %.1f ms）",
+        NODE_NAME, fingerprint, len(files), (time.perf_counter() - started) * 1000.0,
+    )
+    return fingerprint
 
 
 def _carryover_changed_paths(
@@ -2978,6 +3045,10 @@ def _build_run_ledger(
 
     🔴 **K=1**：本函数**新建**整份台账、调用方**单键覆盖**上一次的值（不累加、不留历史）
     ——核验只同上轮比、报告只印本轮，历史没有消费者（架构 §19.1 第 4 条）。
+    🔴 **顶层键**：`{round, ended_at, code_fingerprint, artifacts_code_fingerprint, steps}`
+    （后两个是 `T-S8-6-7` / M-4 新增的**代码指纹子键**，仍零 TypedDict 改动、零状态契约
+    额度；`code_fingerprint` = 本轮收尾时的代码版本，`artifacts_code_fingerprint` = 这些
+    产物对应的代码版本 —— 无沿用步时两者相等）。
     🔴 **不认 agent 自报**：归属来自 `_attribute_effective_runs`（真实 runs + 声明台账）
     与**代码算出的白名单**，`<result>` 里的任何自述都不进这里。
     🔴 **明细与汇总同源**：本函数调用的是 `_reconcile_steps` 用的**同一组**归属函数
@@ -3056,9 +3127,33 @@ def _build_run_ledger(
             record["declared_outputs"], code_output_dir
         )
         records.append(record)
+    # ── 代码指纹（`T-S8-6-7` / M-4）：让"这批产物对应哪版代码"变成可读的值 ──────────
+    # `code_fingerprint` = **这一轮收尾时**的代码版本（报告里的 Y）。
+    # `artifacts_code_fingerprint` = **这些产物对应的**代码版本（报告里的 X）：
+    #   - 本轮没有任何沿用步 ⇒ 全部产物都是本轮跑出来的 ⇒ X == Y；
+    #   - 有沿用步 ⇒ X = 上一轮台账里记的 `code_fingerprint`（那些步的产物是在那份代码
+    #     下跑出来、并被三道核验在那一版代码上验证过的）；上轮台账没记（旧 checkpoint）
+    #     ⇒ None ⇒ 报告按"未知"渲染，**不拿本轮的值顶替**（顶替 = 伪造"结论基于本版代码"）。
+    # ⚠ 两个子键都在**同一个 `run_ledger`** 里、随它一次 commit；K=1 单键覆盖不变。
+    code_fingerprint = _code_fingerprint(code_output_dir)
+    carried_count = sum(
+        1 for rec in records if rec.get("origin") == _STEP_ORIGIN_CARRY
+    )
+    artifacts_code_fingerprint: Optional[str] = code_fingerprint
+    if carried_count:
+        prev_ledger = carryover.get("previous_ledger")
+        prev_fp = (
+            prev_ledger.get("code_fingerprint")
+            if isinstance(prev_ledger, dict) else None
+        )
+        artifacts_code_fingerprint = (
+            prev_fp if isinstance(prev_fp, str) and prev_fp.strip() else None
+        )
     return {
         "round": int(round_index),
         "ended_at": ended_at,
+        "code_fingerprint": code_fingerprint,
+        "artifacts_code_fingerprint": artifacts_code_fingerprint,
         "steps": records,
     }
 
