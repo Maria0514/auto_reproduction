@@ -161,6 +161,14 @@ _PLANNING_TERMINOLOGY_SECTION = """
 # 而不是"是否修改过"——**本机实测事实（local_env_facts）的值绝不写进本主体**（R-S7-38），
 # 它只走 HumanMessage 通道。改动后字节基线见 dev-plan §40.1，并由
 # tests/test_sprint6_b1_prompt_guards.py 的写死哈希守门。
+# sp8 S8-12（T-S8-6-6，dev-plan §3.4 B **开批前已预登记**）为又一次一次性静态变更：
+# 第 5 节加【单步时长预算】段（**每一步的目标执行时间不超过 20 分钟**，依据「沙箱单条
+# 命令的执行超时是 1800 秒，留 10 分钟余量」）、execution_steps 描述补 estimated_minutes
+# 与【输出格式】示例同步 +1 键。🔴 **20 与 1800 都必须是本段正文里的文本常量**，不得
+# `from config import SANDBOX_EXEC_TIMEOUT`——否则提示词随配置变化 ⇒ Prompt Cache 字节
+# 幂等（R-PC4）与提示词哈希基线（AC-S8-21）双破。阈值日后要调，改的是这段文本这一处。
+# 变更后的字节基线由 T-S8-6-8 换发落 dev-plan §15.1；本次实测值见
+# docs/sprint8/test-reports/2026-11-21_t-s8-6-6-w7-budget.md。
 _PLANNING_SYSTEM_PROMPT_BODY = """你是论文复现规划专家。任务是综合论文方法、资源信息与用户反馈（可能为空），产出结构化的复现计划。
 
 可用工具：
@@ -190,8 +198,15 @@ _PLANNING_SYSTEM_PROMPT_BODY = """你是论文复现规划专家。任务是综�
    - 有高质量官方仓库 -> "use_repo"（说明需要适配的点）；
    - 仓库质量一般需大量适配 -> "hybrid"；
    - 无可用仓库 / resource_info 为空 -> "from_scratch"（从零实现）。
-5. execution_steps（step_name / command / expected_output 三元组列表）：可执行的步骤序列，
-   每步含命令与预期输出。
+5. execution_steps（step_name / command / expected_output / estimated_minutes 列表）：
+   可执行的步骤序列，每步含命令、预期输出与该步预计耗时（分钟）。
+   【单步时长预算：每一步的目标执行时间不超过 20 分钟】硬约束：
+   - 依据：沙箱单条命令的执行超时是 1800 秒，留 10 分钟余量 ⇒ 一步超过 20 分钟，
+     就有整轮被判失败的风险；
+   - 需要更长时间的工作，按「先小规模跑通、再扩到目标规模」或按实验组拆成几步，
+     每步各自写清 command 与 estimated_minutes；
+   - estimated_minutes 填这一步的预计耗时（分钟），纯数字字符串（如 "8"）；
+     估不准也要给一个数字，留空等同于没写。
    【expected_output 写法：会产出哪个文件，路径怎么写】
    - 这一步若会写出文件（结果汇总、图、中间结果等），expected_output 要**写清文件的
      相对路径**（相对下面说的代码目录，如 `outputs/main_result.json`）；这句是**写给
@@ -287,7 +302,7 @@ _PLANNING_SYSTEM_PROMPT_BODY = """你是论文复现规划专家。任务是综�
     "environment": {...},
     "data_preparation": [str, ...],
     "code_strategy": "use_repo" | "hybrid" | "from_scratch",
-    "execution_steps": [ {"step_name": str, "command": str, "expected_output": str}, ... ],
+    "execution_steps": [ {"step_name": str, "command": str, "expected_output": str, "estimated_minutes": "8"}, ... ],
     "expected_results": [ {"description": str, "trend": {"metric": str, "greater": str, "lesser": str} | null}, ... ],
     "required_credentials": [ {"purpose_key": str, "purpose": str}, ... ],
     "estimated_time": str,
@@ -301,6 +316,8 @@ _PLANNING_SYSTEM_PROMPT_BODY = """你是论文复现规划专家。任务是综�
   用户在审核页就看不到这台机器够不够、本次预计占用多少。
 - success_criteria 必须输出：漏写这一项，之后就没有任何依据判断论文的说法到底有没有
   被验证到，用户在审核页也无从判断这条线画得合不合理。
+- execution_steps 的每一步都要带 estimated_minutes（纯数字字符串，如 "8"）：漏写会被当成
+  "没写这一步大概要跑多久"，在计划审核页上提示用户补。
 - 不要在 <result> 之外再夹杂任何其它 JSON 块。
 
 【用户提供的仓库（来自修改意见 / 切换仓库）】

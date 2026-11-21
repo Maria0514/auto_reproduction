@@ -1,11 +1,11 @@
 """plan_checks.py — 计划自洽确定性交叉检查（S6-05，架构 §7.5；S7-10 扩两条 + 共用谓词；
-S8-11 扩第六条）。
+S8-11 扩第六条；S8-12 扩第七条）。
 
 零 LLM、零 state 写入的纯函数模块。
 调用 check_plan(plan, resource_info[, paper_analysis]) 返回警示列表，
 由 UI 渲染消费（不阻断审批）。
 
-六条规则（rule 用字符串字面量，不建 Enum）：
+七条规则（rule 用字符串字面量，不建 Enum）：
   W1 数据步骤脱节 ── data_preparation 非空 ∧ 执行步骤无数据关键词
   W2 指标产出脱节 ── expected_results 非空 ∧ 执行步骤无实验/指标关键词
   W3 数据不可得   ── resource_info 无 dataset ∧ selected_repo=None ∧ data_preparation 非空
@@ -13,6 +13,14 @@ S8-11 扩第六条）。
   W5 步骤内联写代码     ── 任一步骤命中 is_inline_code_write（S7-10 约束 B/C 的计划期观测）
   W6 达标线没引用论文主张 ── 本篇达标线未出现论文分析里的任何事实层名词
                             （S8-11 护栏 3，架构 sp8 §15；只产警示、不阻断审批）
+  W7 长跑步骤没声明时长 ── 任一步骤的 command 命中大样本 / 训练类关键词 ∧ 该步
+                            `estimated_minutes` 缺失 / 空 / 非数字
+                            （S8-12 单步预算落点二，架构 sp8 §19.5 第 2 条；
+                             只判"有没有声明"、不判阈值；只产警示、不阻断审批）
+
+S8-12（单步预算）沿 S8-11 的同一条落点纪律：**只在末尾新增第七段，前面六段一字不动**。
+W7 **只读 `plan`**、不需要新形参 ⇒ `check_plan` 签名不变；W1~W6 的 rule 字符串、
+message 与触发条件逐字节未改（AC-S8-27④）。
 
 S8-11（护栏 3 落点，架构 sp8 §15.1/§15.2）：**零改动红线本次再解锁，范围严格限于两项**
 ——①新增 W6；②`check_plan` 加**一个带默认值的关键字形参** `paper_analysis`。其余一字
@@ -66,6 +74,41 @@ _METRIC_KEYWORDS: List[str] = [
     "实验",
     "评测",
     "指标",
+]
+
+# W7：大样本 / 训练类关键词（S8-12，架构 sp8 §19.5 第 2 条）
+#
+# 这一张表只回答一个问题：**这条命令看起来会不会跑很久**。它**不判阈值**
+# （声明了 `"45"` 分钟也照样不报——W7 只管"你连打算跑多久都没写"，PRD §9.6 U-1）。
+#
+# 宁窄勿宽（R-S6-A5）：只收"一眼就是长跑"的词，**不收** run / exec / experiment 这类
+# 任何计划都会出现的动词——它们的命中率高但信息量是零，只会把 W7 变成噪声。
+# 真跑现场撞超时的那一步就是「10k 规模 exact t-SNE 对比」，故 t-SNE 与明确的规模数字
+# 都在表内。
+#
+# ⚠ 已接受的误报残留（如实登记，不包装）：`constraints` 里含子串 `train`，
+# 于是「装依赖时带约束文件」那一步可能被多报一条 W7。代价是一条**不阻断审批**的警示，
+# 比漏掉真长跑小得多；若日后语料证明这一条噪声不可接受，改的是本表，**不是加第二条规则**。
+_TRAINING_KEYWORDS: List[str] = [
+    # 训练 / 微调 / 预训练（裸词 `train` 已覆盖 train.py / train_model / torchrun train）
+    "train",
+    "finetune",
+    "fine-tune",
+    "pretrain",
+    "pre-train",
+    # 多轮：epoch 本身就是"要跑很多遍"的量尺
+    "epoch",
+    # 大样本量的降维 / 调参（t-SNE 那条是 D-S8-01 的真实现场）
+    "t-sne",
+    "tsne",
+    "grid search",
+    "hyperparameter",
+    "sweep",
+    # 明确的规模数字
+    "10k",
+    "10000",
+    "100k",
+    "million",
 ]
 
 
@@ -381,6 +424,18 @@ _W6_MESSAGE: str = (
     "请在批准之前，把它改成能对着论文原文逐条核对的说法。"
 )
 
+#: W7：单步预算落点二（S8-12，架构 sp8 §19.5）。**直达用户** ⇒ 与 W4/W5/W6 同一条
+#: 用户可见文案红线：通俗中文、零内部字段名 / 枚举值 / 英文缩写。
+#:
+#: ⚠ 文案里**不得**出现 `estimated_minutes` 这类字段名：审核页上给用户看的是"预计耗时"
+#: 这件事本身，字段名只会让人去猜机器要什么。
+#: ⚠ 也不得把它写成"必须补上才能批准"——W7 **只告警、不阻断审批**（AC-S8-27③）。
+_W7_MESSAGE: str = (
+    "计划里有一步要跑训练、大样本量的计算或调参这类耗时很长的命令，但没有写这一步"
+    "大概要跑多久。执行环境对单条命令最多等 30 分钟，超过就会被判为失败；"
+    "请在批准之前给这一步补上预计耗时（分钟），或者把它拆成几步更小的。"
+)
+
 #: W4 判定用的路径信号：克隆下来的参考仓库统一放在工作区的这个目录下。
 _REPO_DIR_MARKER: str = "/repos/"
 
@@ -431,6 +486,52 @@ def _any_step_matches(steps: List[Any], keywords: List[str]) -> bool:
             if kw.lower() in text:
                 return True
     return False
+
+
+def _step_hits_training_keywords(command: str) -> bool:
+    """命令串是否命中大样本 / 训练类关键词表（W7 判据的前半个；纯字符串、零 IO）。
+
+    只看 ``command``（架构 sp8 §19.5 第 2 条），**不看 step_name / expected_output**：
+    W7 要判的是"这一步真跑起来会不会很长"，而名字里写着"训练"、命令却是
+    ``python eval.py`` 的步骤并不长跑；反过来命令里写着 ``train.py`` 就是长跑。
+
+    匹配方式与 :func:`_any_step_matches` 同款：转小写后 ``in`` 判断。
+    """
+    if not isinstance(command, str) or not command:
+        return False
+    lowered = command.lower()
+    for keyword in _TRAINING_KEYWORDS:
+        if keyword in lowered:
+            return True
+    return False
+
+
+def _declares_estimated_minutes(step: Dict[str, Any]) -> bool:
+    """该步是否**声明**了预计耗时（W7 判据的后半个；纯字符串、零 IO）。
+
+    🔴 只判"有没有声明一个数字"，**不判这个数字是多少**：声明 ``"45"`` 也算声明，
+    W7 **不**报（PRD §9.6 U-1：阈值是给人眼看的，不是给机器判的）。
+
+    三种形态的处置（架构 sp8 §19.5 第 2 条「缺失 / 空 / 非数字 ⇒ 报」）：
+      * 键缺失 / ``None`` / ``""`` / 纯空白 ⇒ **未声明**；
+      * 纯数字字符串（``"8"`` / ``"45"`` / ``"7.5"``）或真数字 ⇒ 已声明；
+      * 其它文本（``"大约十分钟"`` / ``"about 10"``）⇒ **未声明** —— 它是给人眼看的
+        散文，下游没有任何确定性通道能读它，与"没写"等价。
+    """
+    raw = step.get("estimated_minutes")
+    if raw is None or isinstance(raw, bool):
+        return False
+    if isinstance(raw, (int, float)):
+        return True
+    text = str(raw).strip()
+    if not text:
+        return False
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return False
+    # NaN 不算声明：`float("nan")` 能解析成功，但 NaN 自证 `value != value`。
+    return value == value
 
 
 def _expected_results_nonempty(expected_results: Any) -> bool:
@@ -628,5 +729,29 @@ def check_plan(
         lowered = criteria.lower()
         if not criteria or not any(term.lower() in lowered for term in fact_terms):
             warnings.append({"rule": "W6", "message": _W6_MESSAGE})
+
+    # ── W7：大样本 / 训练类步骤没声明「这一步大概要跑多久」（S8-12，架构 sp8 §19.5）──
+    # 判据（纯字符串、零 IO）：该步 **command** 命中 `_TRAINING_KEYWORDS`
+    #   ∧ 该步 `estimated_minutes` **缺失 / 空 / 非数字** ⇒ 报一条 W7。
+    #
+    # 🔴 三条边界（AC-S8-27，逐条对应）：
+    #   ① **只判"有没有声明"、不判阈值本身**：声明 "45" 分钟也**不报**——阈值是给人眼看
+    #      的，W7 只管"你连打算跑多久都没写"（PRD §9.6 U-1 / 架构 §19.5 第 2 条）；
+    #   ② **只告警、不阻断审批**：本模块是纯函数，调用方（`ui/pages/plan_review.py`）把
+    #      返回列表逐条 `st.warning`，审批按钮的可用性**不读**这个列表（AC-S8-27③）；
+    #   ③ **不进判定**：`_decide_conclusion` 与三条封顶一概不读 W7（PRD §4.12.4）。
+    #
+    # 至多报一条：同一条要求在一份计划里刷 N 遍只会把别的警示挤下去（与 W4/W5 同款）。
+    for step in execution_steps:
+        if not isinstance(step, dict):
+            # 非 dict 步骤（`_coerce_step_list` 容忍纯字符串元素）没有 command 可判。
+            continue
+        command = str(step.get("command") or "")
+        if not _step_hits_training_keywords(command):
+            continue
+        if _declares_estimated_minutes(step):
+            continue
+        warnings.append({"rule": "W7", "message": _W7_MESSAGE})
+        break
 
     return warnings
