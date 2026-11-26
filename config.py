@@ -27,7 +27,7 @@ DEFAULT_LLM_MAX_TOKENS: int = 8192
 # max_tokens 不参与 prompt cache key，不影响命中率。
 DEFAULT_LLM_BASE_URL: str = "https://inference-api.nvidia.com/v1"
 DEFAULT_LLM_MODEL: str = "azure/openai/gpt-5.4"
-LLM_REQUEST_TIMEOUT: int = 60
+LLM_REQUEST_TIMEOUT: int = int(os.environ.get("LLM_REQUEST_TIMEOUT", "300"))  # 2026-11-27 环境适配：本机端点（newapi.sufe.edu.cn / deepseek-v4.1-flash）单次生成常 >60s，60s 会让流水线在重试里空转；默认放宽到 300s 并支持 env 覆盖
 
 
 # ========== 重试预算 ==========
