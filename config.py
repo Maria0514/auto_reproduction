@@ -21,7 +21,7 @@ WORKSPACE_REPOS_DIR: Path = WORKSPACE_DIR / "repos"
 # ========== LLM 默认配置 ==========
 
 DEFAULT_LLM_TEMPERATURE: float = 0.3
-DEFAULT_LLM_MAX_TOKENS: int = 8192
+DEFAULT_LLM_MAX_TOKENS: int = int(os.environ.get("DEFAULT_LLM_MAX_TOKENS", "16000"))  # 2026-11-27 环境适配：本机端点 deepseek-v4.1-flash 会先花推理 token，8192 时写长代码文件的余量不足（实测 16000 下工具调用参数完整、content 11k 字符）
 # 2026-05-14 4096 -> 8192：为 reasoning 模型（如 GPT-5 系列）的 reasoning_tokens 占用留余量；
 # paper_analysis (C2) 输出体量较大，4096 边界过紧；
 # max_tokens 不参与 prompt cache key，不影响命中率。
