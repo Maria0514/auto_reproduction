@@ -1,0 +1,107 @@
+# 批次 5 重跑尝试记录（2026-11-27，三次）
+
+> **授权**：Maria「授权」（2026-11-22，针对我在前一轮提出的「重跑 1301.3342、计划压到 3–4 步」）。
+> **结论先行**：**`AC-S8-24` 仍未达成**。但三次尝试各自把失败点往前推进了一层，其中两条证据对批次 6 的修复是**正面**的。
+> **靶**：`1301.3342` Barnes-Hut-SNE（与 2026-11-18 同一篇）。
+
+---
+
+## 0. 环境前置（与 11-18 的差异）
+
+| 项 | 11-18 | 11-27 |
+|---|---|---|
+| LLM 端点 | `inference-api.nvidia.com`（`azure/openai/gpt-5.4`） | **换**：`newapi.sufe.edu.cn/v1`（Maria 提供） |
+| 可用模型 | — | `deepseek-v4.1-flash` / `deepseek-v4-flash` / `qwen3.8-27b`（+2 个 embedding/rerank） |
+| `LLM_REQUEST_TIMEOUT` | 60s（写死） | **300s**（改为 env 可覆盖，`fa0a9a5`） |
+| `DEFAULT_LLM_MAX_TOKENS` | 8192 | **16000**（改为 env 可覆盖，`1fc8b63`） |
+
+⚠ **端点没有 GPT-OSS**（Maria 提到「服务器上部署了 GPT OSS」，但这台 newapi 的模型表里没有；三个聊天模型里**只有 `deepseek-v4.1-flash` 会调工具**）。
+⚠ 首次重试时旧 key 已失效（`401 token_not_found_in_db`），换新 key 后才通。
+
+---
+
+## 1. 三次尝试
+
+| # | 阶段 | 结果 | 耗时 |
+|---|---|---|---|
+| 1 | start | **失败**：20 分钟内反复 `LLM call attempt 1/4 failed: Request timed out`，实质零进展 | 20 min（人工 kill） |
+| 2 | start → approve | start 成功（14 步计划，全部声明 `estimated_minutes`）→ approve 跑到 interrupt#2 | start 34 min / approve **2h15m** |
+| 3 | start | 成功（17 步计划）→ 我发起 `revise_plan` 压规模 → **revise 卡住 30 分钟无返回** | start 14 min / revise 30 min（人工 kill） |
+
+### 尝试 1 的归因
+端点健康（`/models` 0.2s）但**单次生成 >60s**，而 `LLM_REQUEST_TIMEOUT` 写死 60s、无 env 覆盖 ⇒ 全部调用在重试里空转。
+
+### 尝试 2 的结果（**最有价值的一次**）
+```
+step_reconciliation: planned=14  planned_actionable=14  executed=14  completed=1
+attribution_unavailable = false
+run_ledger: 14 步 · code_fingerprint=d36f41bd097ae2da · artifacts_code_fingerprint 同值
+conclusion.level = 失败   success = False   report_path = None
+degraded_nodes = ['coding']
+```
+
+- 🔴 **对账归口（`D-S8-03①`）实测生效**：11-18 那次记的是 **0/14**，这次 **14/14 条命令全部归到计划步骤上**；`attribution_unavailable` 也从 True 变 False。
+- 🔴 **`run_ledger` 与 `code_fingerprint` 都真的落盘了**（14 条明细 + 指纹）。
+- 只有 **1 步成功**（`pip install`），其余 13 步报「文件路径错误」——因为 **`coding` 没有产出任何代码文件**。
+
+**coding 为什么空**（日志原文）：
+```
+[coding] tool write_code_file error: path Field required / content Field required, input_value={}
+LLM call attempt 1/4 failed: Invalid json output:
+[coding] 未产出代码文件，标记 degraded
+```
+
+**模型层探针（决定性）**：
+
+| 模型 | `max_tokens` | 结果 |
+|---|---|---|
+| `deepseek-v4.1-flash` | 400 | `content` **长度 0**，`finish=length`（推理吃光预算） |
+| `deepseek-v4.1-flash` | **8000** | ✅ 工具调用参数完整，`content` **10936 字符** |
+| `deepseek-v4.1-flash` | 16000 | ✅ 工具调用，`content` 11161 字符（推理 token 4250） |
+| `deepseek-v4-flash` | 3000 | ❌ `tool_calls=0`（纯文本模型，不调工具） |
+| `qwen3.8-27b` | — | ❌ 超时 |
+
+⇒ **失败是模型预算问题，不是批次 6 的产品逻辑**：推理型模型先烧 reasoning token，8192 时写不完代码文件 ⇒ 工具参数为空。
+
+### 尝试 3 的归因（新缺陷线索）
+start 成功给出 **17 步 / 声明 126 分钟**的计划，但含三处本机不可能完成的步骤：`g++ --version` + 编译 C++ 核心、下载 **NORB**、以及 20000/70000/60000 点规模。
+
+我发起 `revise_plan` 压规模（要求：纯 numpy、去掉 C++ 编译与 NORB、N≤5000、6–8 步、每步 ≤10 分钟）。
+**revise 卡住 30 分钟**：CPU 仅 5s、证据文件零更新、`run_meta.history` 无该阶段记录；同时段端点探针健康（`chat 0.58s`）。
+
+🔴 **与 `D-S8-04` 是同一症状**（11-18 那次也是 `revise_plan` 卡 15 分钟无返回）。而且这暴露出一个**射程问题**：
+批次 6 的 watchdog（`T-S8-6-2`）落在 `app.py` 的 `GraphController` + `_THREAD_WORKERS`，**脚本化驱动 `graph.invoke()` 直接绕过它** ⇒ **脚本入口没有上界保护**。
+（`D-S8-04` 的根因本来就未定位，这次又复现一次，可作为一个新的复现样本。）
+
+---
+
+## 2. 结论（如实）
+
+| 项 | 状态 |
+|---|---|
+| `AC-S8-24`（端到端真值：判出具体一档且不是失败） | ❌ **未达成** |
+| `AC-S8-25`（护栏真值） | ⏸ 未取证（同上） |
+| 对账归口（`D-S8-03①`） | ✅ **实测生效**（0/14 → 14/14，`attribution_unavailable` True→False） |
+| `run_ledger` / 代码指纹 | ✅ 落盘且自洽 |
+| 判定语义 | ✅ 未受污染（档位=失败是执行真失败，不是对账误判） |
+| `coding` 环节 | ❌ 模型预算不足导致零产出（**外部依赖，非本仓库缺陷**） |
+
+**不得表述为**：「批次 6 修好了真跑」——**没有**。批次 6 的修复在**归口与台账**这一层被实测证实有效；真跑失败卡在**模型能力/端点**与**计划规模**两个外部因素上。
+
+---
+
+## 3. 建议（下次窗口）
+
+1. 🔴 **换靶**：`AC-S8-24` 只要求「判出具体一档且不是失败」，**不要求是 Barnes-Hut-SNE**。选一篇数据小、无需编译、CPU 几分钟能跑完的论文，比在这篇上反复压规模更省时间。
+2. **不要再靠 `revise_plan` 压规模**——该路径本身会卡（`D-S8-04` 症状复现，脚本入口无 watchdog）。要么在 `start` 前把约束写进用户输入，要么直接接受系统给的计划（哪怕偏大），用「执行侧失败」来验证判定链路。
+3. **模型侧**：`deepseek-v4.1-flash` 必须先给足预算（≥16000）；若要稳定做工具调用，建议让服务器再暴露一个支持 function calling 的非推理模型。
+4. **脚本入口的上界保护**（watchdog 只覆盖 UI）登记为待办，与 `D-S8-04` 根因一并处理。
+
+---
+
+## 4. 证据文件
+
+- `workspace/_s8_smoke/run.db`（三次 thread）
+- `workspace/_s8_smoke/evidence/state_after_start.json` / `state_after_approve.json` / `interrupt1_payload.json` / `interrupt2_payload.json`
+- `workspace/_s8_smoke/run_meta.json`
+- 环境适配提交：`fa0a9a5`（超时）、`1fc8b63`（max_tokens）
