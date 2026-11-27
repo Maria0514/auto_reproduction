@@ -105,3 +105,40 @@ start 成功给出 **17 步 / 声明 126 分钟**的计划，但含三处本机�
 - `workspace/_s8_smoke/evidence/state_after_start.json` / `state_after_approve.json` / `interrupt1_payload.json` / `interrupt2_payload.json`
 - `workspace/_s8_smoke/run_meta.json`
 - 环境适配提交：`fa0a9a5`（超时）、`1fc8b63`（max_tokens）
+
+---
+
+## 5. 尝试 4：小靶约束（2026-11-27 08:27–09:11）—— **卡在编码环节**
+
+### 怎么把计划压小的（这条经验可复用）
+`revise_plan` 会卡（见尝试 3），所以改用**规划前置注入**：`real_run.py start --feedback "..."`，把约束写进 `state["_planning_user_feedback"]`（规划节点在 `planning.py:538` 直接读它）。
+约束只限**规模与手段**，**不碰成功标准**（避免撞 `R-S8-02`「规划把及格线画低」）。
+
+### 结果：计划完美，编码零产出
+
+计划（6 步 / 10–12 分钟，全部声明 `estimated_minutes`）：
+
+| # | 步骤 | 声明 |
+|---|---|---|
+| 0 | `pip install numpy scikit-learn matplotlib` | 2 min |
+| 1–3 | digits 上 θ=0.5 / 1.0 / 0（精确基线），250 迭代 | 各 2 min |
+| 4 | iris 上 θ=0.5 | 1 min |
+| 5 | 汇总 + 画 θ 权衡图 | 1 min |
+
+成功标准由模型**自己按小规模写**（1-NN 误差接近 / θ 增大质量下降 / 散点有簇结构），未被人工干预。
+
+🔴 **但编码环节 60 分钟内零产出**：`workspace/1301.3342` 下**没有任何新文件**（递归现查，排除 `.venv`）。日志只有反复的：
+
+```
+LLM call attempt 1/4 failed: Request timed out.
+```
+
+同期端点**其它路径健康**（`/models` 0.24s、`chat` 4.5s）⇒ **不是端点挂了，是 coding 的大提示词（system + 计划 + 论文分析 + 上下文）在 300s 内跑不完**，4 次重试 = 20 分钟，两轮就是 40 分钟。
+
+### 归因（与尝试 2 合起来看）
+- 尝试 2 证明：**给足 `max_tokens` 时，`deepseek-v4.1-flash` 能正确发出 `write_code_file` 工具调用**（content 10936 字符）；
+- 尝试 4 证明：**给足超时也没用** —— 大提示词下这个模型生成太慢，300s 不够；
+- 另两个模型不可用：`deepseek-v4-flash` 不调工具（`tool_calls=0`），`qwen3.8-27b` 超时。
+
+⇒ **`AC-S8-24` 被 LLM 端点能力阻塞**，不是本仓库缺陷。要么服务器侧提供一个能扛 coding 提示词的工具型模型（或她提到的 GPT-OSS），要么把 coding 提示词改造收敛（属产品改造，需立项）。
+
