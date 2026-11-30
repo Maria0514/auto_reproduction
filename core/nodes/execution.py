@@ -54,6 +54,7 @@ import re
 import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
@@ -3778,6 +3779,67 @@ def _evidence_text(value: Any) -> Optional[str]:
     return text or None
 
 
+#: 第③重的两个判据共用的解析式（D-S8-06 / Maria 2026-11-30 裁定）。
+#: ① ``_VALUE_PLAIN_DECIMAL_RE`` 只认**普通十进制字面量**：科学计数法 / 百分号 / 带单位的
+#:    报告值不走"舍入容差"这一重（它们仍可走原有的前缀匹配，行为与改前一体）。
+#: ② ``_VALUE_IN_TEXT_RE`` 在文件文本里找"一个数的开头"：左边界与第③重原判据逐字同款
+#:    （前面不能紧挨数字或小数点），否则 ``1473`` 会命中 ``0.62014732`` 的中间一截。
+_VALUE_PLAIN_DECIMAL_RE: "re.Pattern[str]" = re.compile(r"[+-]?\d+(?:\.\d+)?")
+_VALUE_IN_TEXT_RE: "re.Pattern[str]" = re.compile(
+    r"(?<![0-9.])[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
+)
+
+
+def _value_matches_text(value: str, text: str) -> bool:
+    """验钞第③重的**单点谓词**：前缀匹配 ∨ 舍入容差（D-S8-06 / Maria 2026-11-30 裁定）。
+
+    判据 1（原有，**保留、不删不改**）：``value`` 以字面量出现在 ``text`` 里，且左边不紧挨
+    数字或小数点 —— ``0.6201`` 匹配文件里的 ``0.62014732``；``1473`` 不匹配后者的中间一截。
+
+    判据 2（新增）：按 **agent 所报数字的小数位数**，把文件里的实际数值四舍五入到同样
+    位数，再与所报数字比较，**相等即通过**。它只吸收**舍入**：
+
+      - ``0.017`` 与文件里的 ``0.01695…`` ⇒ 舍入到 3 位 = ``0.017`` ⇒ 通过；
+      - ``0.017`` 与文件里的 ``0.05`` ⇒ 舍入后仍 ``0.05`` ≠ ``0.017`` ⇒ **仍不通过**。
+
+    🔴 **不得**把它改写成"相对误差 / 绝对误差阈值"：阈值式容差会真正削弱防造假
+    （`AR-S8-14`），Maria 2026-11-30 的裁定只允许"舍入"这一种放宽。
+
+    ⚠ 全程用 ``Decimal``（精确十进制），不走 float：``round(0.01695, 3)`` 受二进制表示
+    误差影响，可能给 ``0.016999…`` 而不是 ``0.017``。小数位为 0（报 ``17``）按整数处理，
+    只与"舍入到整数"相等的值通过，**不会退化成"任意数都过"**。
+
+    ⚠ 科学计数法 / 百分号 / 带单位的报告值不进入判据 2（``_VALUE_PLAIN_DECIMAL_RE``
+    不认），此时行为与改前完全一致：只能靠判据 1 的前缀匹配。
+    """
+    # ── 判据 1：前缀匹配（原有行为，一字不改）────────────────────────────────
+    if re.search(r"(?<![0-9.])" + re.escape(value), text):
+        return True
+
+    # ── 判据 2：舍入容差 ────────────────────────────────────────────────────
+    if _VALUE_PLAIN_DECIMAL_RE.fullmatch(value) is None:
+        return False
+    try:
+        reported = Decimal(value)
+    except InvalidOperation:
+        return False
+    exponent = reported.as_tuple().exponent
+    decimals = -exponent if isinstance(exponent, int) and exponent < 0 else 0
+    quantum = Decimal(1).scaleb(-decimals)
+    for match in _VALUE_IN_TEXT_RE.finditer(text):
+        try:
+            actual = Decimal(match.group(0))
+            # 🔴 比较的是 Decimal 值，不是 float：0.017 与 0.0170 相等，
+            # 且 0.01695 舍入到 3 位后**精确**等于 0.017。
+            if actual.quantize(quantum, rounding=ROUND_HALF_UP) == reported:
+                return True
+        except (InvalidOperation, ValueError):
+            # 超大指数 / 精度溢出等极端 token：跳过它，继续看下一个数
+            # （不因一个畸形 token 放行整条物证）。
+            continue
+    return False
+
+
 def _verify_evidence(
     evidence_item: Any,
     code_output_dir: str,
@@ -3793,7 +3855,8 @@ def _verify_evidence(
 
     🔴 **按「出处」二选一，各走各的核验**（``path`` 与 ``metric`` 互斥且必居其一）：
       - **本次跑出来的**（带 path）→ ④落在本次代码目录之下 ⑤未在计划外命令参数里
-        字面出现 ①位置真实存在 ②文件可读 ③数值能在该文件里前缀匹配查到；
+        字面出现 ①位置真实存在 ②文件可读 ③数值能在该文件里查到（**前缀匹配 ∨
+        按所报小数位舍入后相等**，单点谓词 `_value_matches_text`，D-S8-06）；
       - **论文报告的**（带 metric）→ ⑥指标名能在送进来的那份论文报告值里查到
         ⑦数值与该指标的记录双向前缀匹配。
     两者都有 / 都无 ⇒ 不成立 + WARNING（**畸形不静默吞**，已知 bug 模式 #3）。
@@ -3935,11 +3998,10 @@ def _verify_evidence(
     if value is None:
         return True, ""
     text = raw_bytes.decode("utf-8", errors="replace")
-    # 🔴 **前缀匹配是单向的**（复裁 8）：0.6201 能匹配文件里的 0.62014732，反过来不行。
-    # 实现 = 子串搜索 + "前面不能紧挨数字或小数点"的左边界 ⇒ 命中的必须是某个数的
-    # **开头**。⚠ 光写 `value in text` 会连"数中间那一截"也认（1473 命中 0.62014732），
-    # 那是**放宽**方向；这个左边界就是为堵它加的，别当成可有可无的修饰。
-    if not re.search(r"(?<![0-9.])" + re.escape(value), text):
+    # 🔴 第③重 = **单点谓词** `_value_matches_text`：前缀匹配（原有，单向、左边界不许
+    # 紧挨数字/小数点）∨ 舍入容差（D-S8-06，Maria 2026-11-30 裁定）。两条判据都写在那
+    # 一个函数里，**不许在本处再写一遍**（两处各写一遍必然分叉）。
+    if not _value_matches_text(value, text):
         return False, _EV_REASON_VALUE_NOT_IN_FILE
     return True, ""
 

@@ -625,6 +625,42 @@ _AUDIT_FINDINGS_LEAD: str = (
 )
 
 
+def _unexecuted_steps_of(exec_result: Any) -> List[Any]:
+    """取「未执行的计划步骤」清单；缺数据 / 畸形一律归空列表（D-S8-07 单点读取）。
+
+    两个渲染点（「执行不完整」声明块 / 「步骤对账」节）都从这里读同一个事实，避免
+    "一处按 unexecuted 判、另一处按 budget_truncated 判"再次分化。
+    """
+    result = exec_result if isinstance(exec_result, dict) else {}
+    recon = result.get("step_reconciliation")
+    if not isinstance(recon, dict):
+        return []
+    raw = recon.get("unexecuted_steps")
+    return list(raw) if isinstance(raw, list) else []
+
+
+def _budget_truncation_neutral_note(exec_result: Any) -> str:
+    """``budget_truncated=True`` 但**没有**未执行步骤时的中性表述（D-S8-07）。
+
+    🔴 Maria 2026-11-30 裁定：截断警告以 `unexecuted_steps` 非空为条件。预算耗尽发生在
+    "计划步骤全部跑完之后"时，**不得**再说"计划步骤未全部执行完成 / 其后的计划步骤未
+    执行"——那两句会与「步骤对账」节的 6/6 直接打架（同一份报告给出两个相反结论）。
+
+    措辞纪律：**不暗示成功**（"预算用完"是事实，"计划步骤均已执行完毕"只陈述缺步清单为
+    空这一事实），也**不与对账数字打架**（本句不另算 N/M，数字一律由对账节说）。
+    """
+    result = exec_result if isinstance(exec_result, dict) else {}
+    recon = result.get("step_reconciliation")
+    recon = recon if isinstance(recon, dict) else {}
+    if recon.get("attribution_unavailable") is True:
+        # R-2 保守语义：无法归属 ≠ 未执行，禁止把空清单说成"都已执行完毕"。
+        return "本轮轮次预算已耗尽；本次命令归属不可用，不做未执行步骤统计。"
+    if "unexecuted_steps" in recon:
+        return "本轮轮次预算已耗尽，但计划步骤均已执行完毕。"
+    # 旧快照 / 畸形对账缺 `unexecuted_steps` 键：只能说"未记录到"，不能替它断言"已执行完毕"。
+    return "本轮轮次预算已耗尽；本次未记录到未执行的计划步骤。"
+
+
 def _render_annotation_notices(
     state: GlobalState,
     conclusion: Dict[str, Any],
@@ -697,14 +733,22 @@ def _render_annotation_notices(
         # 分母与判定层同口径（可执行步数；旧快照回落原始步数）——BUG-S7-11-01。
         planned = completion_denominator(recon)
         completed = recon.get("completed") if isinstance(recon, dict) else None
-        if isinstance(planned, int) and isinstance(completed, int):
-            lines.append(f"> ⚠️ 计划步骤未全部执行完成（已完成 {completed}/{planned} 步），"
-                         "详见\"步骤对账\"节。")
+        unexecuted = _unexecuted_steps_of(result)
+        truncated = result.get("budget_truncated") is True
+        # 🔴 D-S8-07：只有**确实有未执行的计划步骤**（或根本没截断）时才说"未全部执行
+        # 完成"。`budget_truncated` 单独为真而 unexecuted 为空（如 6/6 全跑完后预算才
+        # 耗尽）时，这句会与对账节的 6/6 打架 ⇒ 只留下面那一句中性表述。
+        if truncated and not unexecuted:
+            lines.append(f"> {_budget_truncation_neutral_note(result)}")
         else:
-            lines.append("> ⚠️ 计划步骤未全部执行完成，详见\"步骤对账\"节。")
-        if result.get("budget_truncated") is True:
-            lines.append(">")
-            lines.append("> 本次执行因轮次预算耗尽被提前截断，其后的计划步骤未执行。")
+            if isinstance(planned, int) and isinstance(completed, int):
+                lines.append(f"> ⚠️ 计划步骤未全部执行完成（已完成 {completed}/{planned} 步），"
+                             "详见\"步骤对账\"节。")
+            else:
+                lines.append("> ⚠️ 计划步骤未全部执行完成，详见\"步骤对账\"节。")
+            if truncated:
+                lines.append(">")
+                lines.append("> 本次执行因轮次预算耗尽被提前截断，其后的计划步骤未执行。")
         lines.append("")
 
     # S7-08 第 4 段（末尾追加，架构 sp7 §18.1.2 落点 9）：本函数在 ``_render_report``
@@ -1163,8 +1207,14 @@ def _render_step_reconciliation(exec_result: Any) -> List[str]:
             lines.append("- 沿用的步骤：无。")
         lines.append("")
     if budget_truncated:
-        lines.append("> ⚠️ **执行被截断**：本次执行因轮次预算耗尽被提前结束，"
-                     "其后的计划步骤未执行。")
+        # 🔴 D-S8-07：只有**确实有未执行的计划步骤**时才说"其后的计划步骤未执行"。
+        # 预算在计划步骤全部跑完之后才耗尽时，上面刚印过"已完成 6/6 步 / 未执行：无"，
+        # 再说"其后步骤未执行"就是同一份报告里两个相反结论。
+        if _unexecuted_steps_of(result):
+            lines.append("> ⚠️ **执行被截断**：本次执行因轮次预算耗尽被提前结束，"
+                         "其后的计划步骤未执行。")
+        else:
+            lines.append(f"> ⚠️ {_budget_truncation_neutral_note(result)}")
         lines.append("")
     return lines
 
