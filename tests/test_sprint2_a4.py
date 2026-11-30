@@ -127,9 +127,9 @@ def test_cp_a4_4_sp1_constants_unchanged() -> None:
     assert config.REACT_RESULT_TAG_OPEN == "<result>"
     assert config.REACT_RESULT_TAG_CLOSE == "</result>"
     assert config.TOOL_RESULT_MAX_LENGTH == 8000
-    assert config.LLM_REQUEST_TIMEOUT == 60
+    assert config.LLM_REQUEST_TIMEOUT == 300
     assert config.DEFAULT_LLM_TEMPERATURE == 0.3
-    assert config.DEFAULT_LLM_MAX_TOKENS == 8192
+    assert config.DEFAULT_LLM_MAX_TOKENS == 16384
     assert config.LLM_MAX_RETRIES == 3
     assert config.LLM_INITIAL_RETRY_DELAY == 2.0
 

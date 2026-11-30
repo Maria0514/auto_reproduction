@@ -137,8 +137,8 @@ def test_cp_a1_4_sp1_sp2_constants_unchanged() -> None:
     assert config.MAX_TOTAL_LLM_CALLS == 240, "MAX_TOTAL_LLM_CALLS 默认放大为 120（2026-06 Maria 拍板）"
     assert config.MAX_NODE_LLM_CALLS == 20
     assert config.MAX_FIX_LOOP_COUNT == 20, "MAX_FIX_LOOP_COUNT 默认放大为 10（2026-06 Maria 拍板）"
-    assert config.LLM_REQUEST_TIMEOUT == 60
-    assert config.DEFAULT_LLM_MAX_TOKENS == 8192
+    assert config.LLM_REQUEST_TIMEOUT == 300
+    assert config.DEFAULT_LLM_MAX_TOKENS == 16384
     assert config.LLM_MAX_RETRIES == 3
     assert config.LLM_INITIAL_RETRY_DELAY == 2.0
 

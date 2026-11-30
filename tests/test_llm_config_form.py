@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import pytest
+import config
 from streamlit.testing.v1 import AppTest
 
 # CP-D1-1：导入即视为通过（顶层 import 失败会让整个文件 collect error）。
@@ -109,7 +110,8 @@ def test_cp_d1_3_global_only_empty_overrides():
     assert res["default"]["model"] == "gpt-4o"
     assert res["default"]["api_key"] == "sk-GLOBAL"
     assert res["default"]["temperature"] == pytest.approx(0.3)
-    assert res["default"]["max_tokens"] == 8192  # D1 增强：slider 默认改 4096→8192。
+    # 2026-11-30 换发：原写死 8192（D1 增强 4096→8192）；form 默认现与 config 动态锚定。
+    assert res["default"]["max_tokens"] == config.DEFAULT_LLM_MAX_TOKENS
     assert not at.error  # 无行内错误。
 
 
@@ -790,9 +792,16 @@ st.session_state["_test_result"] = res
     assert any("api_key" in m and "环境变量" in m for m in error_msgs)
 
 
-def test_d1e_blank_api_key_passes_when_env_present():
+def test_d1e_blank_api_key_passes_when_env_present(monkeypatch):
     """default api_key 留空但 env 有 LLM_API_KEY（本环境真实）→ 兜底不触发 →
-    成功返回 LLMConfigSet 且 default.api_key 恒为 ""（真实 key 不进表单/session）。"""
+    成功返回 LLMConfigSet 且 default.api_key 恒为 ""（真实 key 不进表单/session）。
+
+    🔴 2026-11-30 基线换发：把 `LLM_BASE_URL` / `LLM_MODEL` **显式钉死**成被测默认值，
+    使本用例不再受本地 `.env`（conftest 自动加载、`override=False`）影响 —— 同一份代码
+    在任何 `.env` 下结果相同。原先写死的期望值不变（守的是"默认面板预填"）。
+    """
+    monkeypatch.setenv("LLM_BASE_URL", "https://inference-api.nvidia.com/v1")
+    monkeypatch.setenv("LLM_MODEL", "azure/openai/gpt-5.4")
     script = """
 import streamlit as st
 import config
@@ -813,25 +822,28 @@ st.session_state["_test_result"] = res
 
 # --- D5 slider：max_tokens 参数 / 默认 / 端点 / 常量锚定 -------------------- #
 def test_d1e_max_tokens_constants():
-    """T-D1E-U11/U12：max_tokens slider 常量 min=512/max=16384/step=512/默认=8192，
-    且 _MAX_TOKENS_DEFAULT 与 config.DEFAULT_LLM_MAX_TOKENS 动态锚定。"""
+    """T-D1E-U11/U12：max_tokens slider 常量 min=512/max=16384/step=512，
+    默认值与 config.DEFAULT_LLM_MAX_TOKENS 动态锚定（现值 16384；2026-11-30 换发）。"""
     import config as cfg
     from ui.components import llm_config_form as form
     assert form._MAX_TOKENS_MIN == 512
     assert form._MAX_TOKENS_MAX == 16384
     assert form._MAX_TOKENS_STEP == 512
-    assert form._MAX_TOKENS_DEFAULT == 8192
-    assert form._MAX_TOKENS_DEFAULT == cfg.DEFAULT_LLM_MAX_TOKENS == 8192
+    # 2026-11-30 换发：原写死 8192；现与 config 动态锚定（关系断言，精确 ==）。
+    assert form._MAX_TOKENS_DEFAULT == cfg.DEFAULT_LLM_MAX_TOKENS
+    # config 真值（2026-11-30 订正 16000→16384：16000 不在 _MAX_TOKENS_STEP=512 网格上）。
+    assert cfg.DEFAULT_LLM_MAX_TOKENS == 16384
 
 
-def test_d1e_max_tokens_is_slider_default_8192():
-    """T-D1E-U11：max_tokens 渲染为 slider（非 number_input），默认 8192。"""
+def test_d1e_max_tokens_is_slider_default_config_default():
+    """T-D1E-U11：max_tokens 渲染为 slider（非 number_input），
+    默认值 = config.DEFAULT_LLM_MAX_TOKENS（2026-11-30 换发，原 8192）。"""
     at = _new_app()
     _fill_global(at)
     at.run()
     res = at.session_state["_test_result"]
     assert res is not None
-    assert res["default"]["max_tokens"] == 8192
+    assert res["default"]["max_tokens"] == config.DEFAULT_LLM_MAX_TOKENS
     # max_tokens 是 slider：default_max_tokens 应在 slider 列表、不在 number_input。
     slider_keys = [s.key for s in at.slider]
     num_keys = [n.key for n in at.number_input]
@@ -895,8 +907,14 @@ st.session_state["_test_result"] = res
 
 
 # --- D4 预填：default panel 预填 config getter；override 不预填 ------------- #
-def test_d1e_default_panel_prefills_base_url_model():
-    """T-D1E-S02 单测化：无 prefill 时 default panel base_url/model 预填 config getter。"""
+def test_d1e_default_panel_prefills_base_url_model(monkeypatch):
+    """T-D1E-S02 单测化：无 prefill 时 default panel base_url/model 预填 config getter。
+
+    🔴 2026-11-30 基线换发：先显式钉死 `LLM_BASE_URL` / `LLM_MODEL`，使用例不再受
+    本地 `.env` 影响；断言的仍是"预填 config getter 的值"这一原语义。
+    """
+    monkeypatch.setenv("LLM_BASE_URL", "https://inference-api.nvidia.com/v1")
+    monkeypatch.setenv("LLM_MODEL", "azure/openai/gpt-5.4")
     at = _new_app()  # 无 prefill。
     base_url_val = at.text_input(key="default_base_url").value
     model_val = at.text_input(key="default_model").value
