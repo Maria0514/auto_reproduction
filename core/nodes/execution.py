@@ -1286,8 +1286,12 @@ _EXECUTION_SYSTEM_PROMPT_BODY = """你是复现执行工程师，负责在隔离
     ]
   }
 - 物证的写法（两种出处，写法不同）：
-  - 本次跑出来的：{"path": 产物文件相对路径, "value": 你从该文件读到的值, "source_note": 从哪读到的}
-  - 引用论文报告值：{"metric": 论文分析里的指标名, "value": 论文报的值, "source_note": 从哪看到的}——**不要给它编一个产物路径**（论文值没有产物文件）。
+  - 本次跑出来的：{"path": 产物文件相对路径, "key": 该文件里的字段名, "value": 该字段的数值（只放一个）, "source_note": 从哪读到的}
+  - 引用论文报告值：{"metric": 论文分析里的指标名, "value": 论文报的值, "source_note": 从哪看到的}——**不要给它编一个产物路径**（论文值没有产物文件），也**不写 key**（论文值没有产物字段可取）。
+- 物证的三条硬要求：
+  1. **一条证据只放一个数**：要把多个数当证据，就交多条证据，不得写成一行。
+  2. **你自己算出来的值（差值、倍数、百分比、平均）必须标 `derived` 并写清它由哪几个字段算出来**：`inputs` 里写那几个字段的位置与字段名（不写值），那几个字段仍要各自作为一条证据；不打算独立成条的，就把它写进判定理由，不要塞进 `value`。
+  3. **取不到就换产物或降级为叙述，不要凑**：`key` 写这个数在产物文件里的字段名，**字段名照抄产物里的原文**（大小写、下划线、小数点都要一致）；产物里定位不到这个数时，换一个能定位的产物，或把 `value` 留空、改写成叙述。
 - 结果块的四条填写纪律（每条都会被检查）：
   1. 每块都要有一个**中文标题**；
   2. 每块都要在 note 里说清数据**来自哪个产物、哪一步**；
@@ -3898,6 +3902,17 @@ def _value_matches_text(value: str, text: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# S8-15（T-S8-7-4，Q-S8-19③ 第 3 条）：形态门槛 —— "整个串必须恰好是一个数"
+# ---------------------------------------------------------------------------
+#: 🔴 只认普通十进制 / 科学计数法 / 带正负号。**不接受**百分号、单位、千分位、
+#:    任何附加文字、多值（PRD §4.15.3① / 架构 §21.3 第 3 条）。
+#:    它是**形态门槛**，不是"重"：判的是"这条证据能不能进入取值比对"，不判值对不对。
+_EVIDENCE_SINGLE_NUMBER_RE: "re.Pattern[str]" = re.compile(
+    r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+)
+
+
+# ---------------------------------------------------------------------------
 # S8-15（T-S8-7-2，Q-S8-19③）：纯取值器 `_locate_field_value`
 # ---------------------------------------------------------------------------
 # 🔴 **只取值、不做任何判定**：它不回答"这个值对不对"，只回答"这个文件里这条路径
@@ -4189,6 +4204,16 @@ def _locate_field_value(raw_bytes: bytes, suffix: str, key: str) -> Tuple[str, s
     return _locate_csv_value(text, delimiter, segments)
 
 
+#: 🔴 静态审查射程（架构 §21.5 第 5 条）：`CP-2.5-7`（不读本篇达标线）与
+#: `CP-2.5-12③`（不得归一化模糊匹配 / 不得有解析或猜测兜底）的扫描面 =
+#: **下列两个函数体的并集**。抽取值器而不扩射程，等于把被审代码搬到审不到的地方；
+#: 射程本身落成模块级常量，由 `tests/test_sprint8_b7_evidence_shape.py` 逐名断言。
+_EVIDENCE_VERIFY_SCAN_FUNCTIONS: Tuple[str, ...] = (
+    "_verify_evidence",
+    "_locate_field_value",
+)
+
+
 def _verify_evidence(
     evidence_item: Any,
     code_output_dir: str,
@@ -4204,8 +4229,9 @@ def _verify_evidence(
 
     🔴 **按「出处」二选一，各走各的核验**（``path`` 与 ``metric`` 互斥且必居其一）：
       - **本次跑出来的**（带 path）→ ④落在本次代码目录之下 ⑤未在计划外命令参数里
-        字面出现 ①位置真实存在 ②文件可读 ③数值能在该文件里查到（**前缀匹配 ∨
-        按所报小数位舍入后相等**，单点谓词 `_value_matches_text`，D-S8-06）；
+        字面出现 ①位置真实存在 ②文件可读 ③按 `key` 取到该字段的值文本再比对
+        （**前缀匹配 ∨ 按所报小数位舍入后相等**，单点谓词 `_value_matches_text`，
+        D-S8-06）；
       - **论文报告的**（带 metric）→ ⑥指标名能在送进来的那份论文报告值里查到
         ⑦数值与该指标的记录双向前缀匹配。
     两者都有 / 都无 ⇒ 不成立 + WARNING（**畸形不静默吞**，已知 bug 模式 #3）。
@@ -4223,6 +4249,11 @@ def _verify_evidence(
     🔴 **七重写在同一个函数体里是刻意的**：CP-2.5-7（不读本篇达标线）与 CP-2.5-12③
     （不得出现归一化模糊匹配）都是**对本函数体的静态审查**；拆成小函数会让静态断言
     的射程漏掉被拆出去的那部分，等于给自己留一条审查看不见的后门。
+
+    ⚠ **形态门槛不是第八重**（S8-15 / PRD §4.15.4）：它落在 ② 之后、③ 之前，判的是
+    "这条证据能不能进入取值比对"（`value` 是否恰好一个数 / `key` 是否写了 / 产物类型
+    是否支持按字段取值），**不增加判定"重"数**，也不碰四条封顶与 `_decide_conclusion`。
+    它只在 `value` 非空时生效：`value` 为空 ⇒ 走既有 ①②④⑤，纯定性物证不倒退。
 
     ⚠ **局限如实登记，不得包装成"杜绝编造"**（架构 §16.3.2）：论文值侧挡的是
     "把 0.95 编成 0.61"这一档量级的改动，**挡不住"把 0.62 报成 0.6"**——后者仍能
@@ -4346,11 +4377,38 @@ def _verify_evidence(
     # 要让它支撑的。⚠ 这条必须留在注释里，否则后人要么让它崩、要么让它无条件通过。
     if value is None:
         return True, ""
-    text = raw_bytes.decode("utf-8", errors="replace")
-    # 🔴 第③重 = **单点谓词** `_value_matches_text`：前缀匹配（原有，单向、左边界不许
-    # 紧挨数字/小数点）∨ 舍入容差（D-S8-06，Maria 2026-11-30 裁定）。两条判据都写在那
-    # 一个函数里，**不许在本处再写一遍**（两处各写一遍必然分叉）。
-    if not _value_matches_text(value, text):
+
+    # ── 形态门槛（**②后 ③前**；不是第八重，`AR-S8-24` / 架构 §21.5 第 3 条）──────────
+    # 🔴 位置写死在这里有理由：放在函数最前面会让"文件都不存在"被报成"形态不合法"，
+    #    理由误导用户，也把 ①②④⑤ 的既有理由整体换掉（架构 §21.5 第 3 条）。
+    # 🔴 只在 value 非空时生效：value 为空 ⇒ 上面一行已经早返，纯定性物证不受影响
+    #    （`AC-S8-35⑥` / `AR-S8-24`）。
+    # 🔴 论文值侧（metric）在这段之前已经 return，形态门槛整体不适用（§21.7 第 4 条）。
+    if _EVIDENCE_SINGLE_NUMBER_RE.fullmatch(value) is None:
+        return False, _EV_REASON_VALUE_NOT_A_NUMBER
+    key = _evidence_text(item.get("key"))
+    if key is None:
+        return False, _EV_REASON_KEY_MISSING
+    suffix = Path(artifact_path).suffix.lower()
+    if suffix not in (".json", ".csv", ".tsv"):
+        # 文本 / 日志 / 图 / PDF / 不认识的产物：没有能被确定性定位的字段，取不到数。
+        return False, _EV_REASON_KEY_NOT_APPLICABLE
+
+    # ── 第③重：按 `key` 取出**字段文本**，再交给**原封不动**的单点谓词比 ──────────────
+    # 🔴 谓词 `_value_matches_text` 一字不改（前缀 ∨ 舍入容差原样保留，`D-S8-06`）；
+    #    这里只换入参：从"文件全文"换成"取出来的那个字段值"（架构 §21.5 第 6 条）。
+    status, field_text = _locate_field_value(raw_bytes, suffix, key)
+    if status == _LOCATE_READ_ERROR:
+        # 读不全 / 解码失败 / 解析失败 ⇒ 不成立；**不做部分解析**（部分解析出来的值
+        # 可能恰好等于 value，那是假绿）。
+        return False, _EV_REASON_READ_ERROR
+    if status == _LOCATE_MISSING:
+        return False, _EV_REASON_KEY_NOT_FOUND
+    if status == _LOCATE_AMBIGUOUS:
+        return False, _EV_REASON_KEY_AMBIGUOUS
+    if status == _LOCATE_NOT_APPLICABLE:
+        return False, _EV_REASON_KEY_NOT_APPLICABLE
+    if not _value_matches_text(value, field_text):
         return False, _EV_REASON_VALUE_NOT_IN_FILE
     return True, ""
 
