@@ -154,7 +154,10 @@ def _evidence_report(work_dir: str, value: str = "0.9") -> Dict[str, Any]:
     return {
         "conclusion_level": "部分复现",
         "goal_checks": [],
-        "evidence": [{"path": "summary.json", "value": value}],
+        # ⟦T-S8-7-6 换发（2026-12-06）⟧ 旧形态 `{path, value}` → 新形态 `{path, key, value}`：
+        # ③ 已改为按 key 取值（`T-S8-7-4`），不写 key 会落 `KEY_MISSING` 把档位压掉。
+        # **结论不变**：物证还是这份 `summary.json` 里的 `acc`，值还是调用方给的那个。
+        "evidence": [{"path": "summary.json", "key": "acc", "value": value}],
         "result_blocks": [],
     }
 

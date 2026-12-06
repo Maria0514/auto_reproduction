@@ -310,7 +310,10 @@ def _install_counting_write_tool(monkeypatch, disk_log: Path) -> None:
 _BATCH2_EXEC_REPORT: Dict[str, Any] = {
     "conclusion_level": "部分复现",
     "goal_checks": [],
-    "evidence": [{"path": "summary.json", "value": "0.91"}],
+    # ⟦T-S8-7-6 换发（2026-12-06）⟧ 旧形态 `{path, value}` → 新形态 `{path, key, value}`：
+    # ③ 已改为按 key 取值（`T-S8-7-4`），不写 key 会落 `KEY_MISSING`、档位站不住。
+    # **结论不变**：物证仍指向 `_prepare_code_dir` 落下的 `summary.json` 里的 `accuracy`。
+    "evidence": [{"path": "summary.json", "key": "accuracy", "value": "0.91"}],
     "result_blocks": [],
 }
 

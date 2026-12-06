@@ -4040,13 +4040,31 @@ def _locate_scalar_text(value: Any) -> Optional[str]:
     return None                             # dict / list / 其它容器：没有"字段文本"
 
 
-def _locate_json_value(text: str, segments: List[str]) -> Tuple[str, str]:
-    """JSON 分支：按三原子逐段走树；**浮点按 Decimal 取字面量**（不经 float）。"""
+def _locate_json_value(
+    text: str, segments: Optional[List[str]], literal: Optional[str] = None
+) -> Tuple[str, str]:
+    """JSON 分支：**整串字面量优先**，其次按三原子逐段走树；浮点按 Decimal 取字面量。"""
     try:
         document = json.loads(text, parse_float=_EvidenceDecimal)
     except (ValueError, InvalidOperation):
         # 解析失败 ⇒ 读不了，**不做部分解析**（`_EV_REASON_READ_ERROR`）。
         return _LOCATE_READ_ERROR, ""
+    # 🔴 **整串字面量优先**（2026-12-06 主控裁定，补 `AR-S8-25` 的"取不到"面）：
+    #    真产物里字段名自带点是最常见的形状（`theta0.5_quality_matches_exact` /
+    #    `one_nn_error_bh_theta0.5`），而三原子语法里 `.` 是路径分隔符 ⇒ 键名含点时
+    #    "扁平名"会被切成两段、"点分路径"又对不上 ⇒ 一件**真实存在**的物证被判成
+    #    "这个文件里没有这个字段"（理由误导用户）。所以先拿**整个 key 当单个字面量
+    #    字段名**在顶层对象里查一次：命中就取它（字面量与同名嵌套路径并存时**字面量赢**）。
+    #    ⚠ 这只是"两个候选里的第一个"，**不是试错式格式探测**：读哪个解析器仍只由后缀
+    #      定死，候选只有"整串字面量"与"三原子解析"这两个确定性查表。
+    if literal and isinstance(document, dict) and literal in document:
+        field_text = _locate_scalar_text(document[literal])
+        if field_text is None:
+            # 字面量这一处是对象 / 数组 ⇒ 没有"字段值"可取（不序列化容器）。
+            return _LOCATE_MISSING, ""
+        return _LOCATE_OK, field_text
+    if not segments:
+        return _LOCATE_MISSING, ""
     node: Any = document
     for segment in segments:
         if segment.startswith("["):
@@ -4092,8 +4110,13 @@ def _locate_csv_table(text: str, delimiter: str) -> Optional[List[List[str]]]:
     return rows
 
 
-def _locate_csv_value(text: str, delimiter: str, segments: List[str]) -> Tuple[str, str]:
-    """CSV / TSV 分支：`列名` / `列名[下标]` / `列名[选择子]`（分隔符由调用方按后缀定死）。"""
+def _locate_csv_value(
+    text: str,
+    delimiter: str,
+    segments: Optional[List[str]],
+    literal: Optional[str] = None,
+) -> Tuple[str, str]:
+    """CSV / TSV 分支：**整串字面量优先**，其次 `列名` / `列名[下标]` / `列名[选择子]`。"""
     rows = _locate_csv_table(text, delimiter)
     if rows is None:
         return _LOCATE_READ_ERROR, ""
@@ -4107,6 +4130,25 @@ def _locate_csv_value(text: str, delimiter: str, segments: List[str]) -> Tuple[s
         return _LOCATE_MISSING, ""
     header = rows[header_index]
     data = [row for row in rows[header_index + 1:] if any(cell.strip() for cell in row)]
+
+    # 🔴 **整串字面量优先**（2026-12-06 主控裁定）：CSV 列名自带点 / 方括号并不罕见
+    #    （`bh_theta0.5`、`error[best]`），三原子会把它切成两段 ⇒ 取不到。先拿**整串 key**
+    #    查一次表头：命中就用它（字面量优先）；未命中才落到下面的三原子解析。
+    #    重复列名 ⇒ ambiguous（不 tie-break，与三原子分支同取向）。
+    literal_columns = (
+        [index for index, cell in enumerate(header) if cell == literal] if literal else []
+    )
+    if literal_columns:
+        if len(literal_columns) > 1:
+            return _LOCATE_AMBIGUOUS, ""
+        literal_column_index = literal_columns[0]
+        if not data:
+            return _LOCATE_MISSING, ""
+        if len(data) > 1:
+            return _LOCATE_AMBIGUOUS, ""
+        if literal_column_index >= len(data[0]):
+            return _LOCATE_MISSING, ""
+        return _LOCATE_OK, data[0][literal_column_index]
 
     if not segments:
         return _LOCATE_MISSING, ""
@@ -4168,16 +4210,28 @@ def _locate_field_value(raw_bytes: bytes, suffix: str, key: str) -> Tuple[str, s
     Args:
         raw_bytes: 调用方已经读进来的原始字节（上限 `_EVIDENCE_READ_MAX_BYTES`，**不重读**）。
         suffix: 产物文件后缀（决定读取器；**不猜格式、不试错探测**）。
-        key: 取值路径（三原子：字段名 / `[n]` / `[字段=值]`，见 `_locate_split_key`）。
+        key: 取值路径。🔴 **整串字面量优先**：先把整个 `key` 当作**单个字面量字段名**
+            （不做点分 / 选择子解析）去取；取到就用它；取不到再按三原子语法
+            （字段名 / `[n]` / `[字段=值]`，见 `_locate_split_key`）解析。
 
     Returns:
         ``(状态, 文本)``，状态 ∈ ``{ok, missing, ambiguous, not_applicable, read_error}``：
           - ``ok`` + 该字段的值文本（**值对不对不在这里判**）；
-          - ``missing``：没有这个字段 / 下标越界 / 选择子 0 条命中 / 不是标量；
+          - ``missing``：整串字面量未命中且三原子也取不到 —— 没有这个字段 / 下标越界 /
+            选择子 0 条命中 / 不是标量；
           - ``ambiguous``：选择子 >1 条命中 / 重复列名 / 无下标且数据行 >1；
           - ``not_applicable``：文本 / 日志 / 图 / PDF / 不认识的产物 —— **不支持按 key 取数**
             （只能换产物或降级为叙述，PRD §4.15.3④）；
           - ``read_error``：读不全（疑似截断）/ UTF-8 严格解码失败 / JSON·CSV 解析失败。
+
+    🔴 **为什么先试整串字面量**（2026-12-06 主控裁定）：三原子语法里 `.` 是路径分隔符，
+    而真产物里**字段名自带点**是最常见的形状（`theta0.5_quality_matches_exact` /
+    `one_nn_error_bh_theta0.5`）—— 若只按三原子解析，这类字段的"扁平名"会被切成两段、
+    "点分路径"又对不上 ⇒ 一件真实存在的物证被判成"文件里没有这个字段"（`AR-S8-25`）。
+    字面量优先还有一个**确定的语义**：同名字面量（如 `"a.b"`）与嵌套路径（`{a:{b:…}}`）
+    并存时，**字面量赢** —— 不猜"用户大概想要哪个"，规则写死、可预期。
+    ⚠ **不是试错式格式探测**：候选只有"整串字面量"与"三原子解析"这两个确定性查表，
+    格式（JSON / CSV / TSV）仍只由后缀定死。
 
     🔴 **不做任何判定**：本函数不返回"值对不对"，也不读 `value`。形态门槛与比对在
     `_verify_evidence`（`T-S8-7-4` 接线）。
@@ -4195,13 +4249,15 @@ def _locate_field_value(raw_bytes: bytes, suffix: str, key: str) -> Tuple[str, s
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         return _LOCATE_READ_ERROR, ""
-    segments = _locate_split_key(key)
-    if segments is None:
-        return _LOCATE_MISSING, ""
+    # 🔴 **两个候选、次序写死**（主控 2026-12-06 裁定）：①整串字面量（不解析）；
+    #    ②三原子解析。①命中就到此为止；①未命中才走②；两条都取不到 ⇒ `missing`
+    #    （调用方落 `KEY_NOT_FOUND`）。**不猜第三种形状**（没有"先试 json 再试 csv"
+    #    这种格式探测，格式仍由后缀定死）。
+    segments = _locate_split_key(key)     # 语法不成立 ⇒ None：字面量这一支仍可能命中
     if suffix_text == ".json":
-        return _locate_json_value(text, segments)
+        return _locate_json_value(text, segments, key)
     delimiter = "," if suffix_text == ".csv" else "\t"
-    return _locate_csv_value(text, delimiter, segments)
+    return _locate_csv_value(text, delimiter, segments, key)
 
 
 #: 🔴 静态审查射程（架构 §21.5 第 5 条）：`CP-2.5-7`（不读本篇达标线）与

@@ -149,7 +149,11 @@ def _patch_sandbox(
                 "summary": "sp3 e2e mock 执行",
                 "conclusion_level": "部分复现",
                 "goal_checks": [],
-                "evidence": [{"path": "summary.json", "value": "0.893"}],
+                # ⟦T-S8-7-6 换发（2026-12-06）⟧ 物证从旧形态 `{path, value}` 换成新形态
+                # `{path, key, value}`：③ 已改为"按 key 取出该字段再比"（`T-S8-7-4`）⇒
+                # 不给 key 会落形态门槛 `KEY_MISSING`、档位被压回「仅代码跑通」。
+                # **结论不变**：物证仍指向同一个文件里的同一个数（`accuracy = 0.893`）。
+                "evidence": [{"path": "summary.json", "key": "accuracy", "value": "0.893"}],
                 "result_blocks": [],
             },
         )

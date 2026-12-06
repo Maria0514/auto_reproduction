@@ -251,7 +251,10 @@ def test_success_report_has_no_incomplete_banner_and_matching_denominator(
         report={
             "conclusion_level": "部分复现",
             "goal_checks": [],
-            "evidence": [{"path": "summary.json", "value": "0.9"}],
+            # ⟦T-S8-7-6 换发（2026-12-06）⟧ 旧形态 `{path, value}` → 新形态
+            # `{path, key, value}`：③ 已改为按 key 取值（`T-S8-7-4`）。
+            # **结论不变**：物证仍是 `summary.json` 里的 `acc = 0.9`。
+            "evidence": [{"path": "summary.json", "key": "acc", "value": "0.9"}],
             "result_blocks": [],
         },
     )

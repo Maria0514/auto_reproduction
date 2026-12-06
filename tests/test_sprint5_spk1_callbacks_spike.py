@@ -229,7 +229,11 @@ class SpikeScriptLLM(BaseChatModel):
             # 压到「仅代码跑通」，`success` 随之变假（success 由 level 派生）。
             "conclusion_level": "部分复现",
             "goal_checks": [],
-            "evidence": [{"path": "summary.json", "value": "0.9"}],
+            # ⟦T-S8-7-6 换发（2026-12-06）⟧ 旧形态 `{path, value}` → 新形态
+            # `{path, key, value}`：③ 已改为按 key 取值（`T-S8-7-4`），不写 key 会落
+            # `KEY_MISSING`、档位被压掉。**结论不变**：物证仍指向 CountingRunner 落下的
+            # `summary.json` 里的 `accuracy = 0.9`。
+            "evidence": [{"path": "summary.json", "key": "accuracy", "value": "0.9"}],
             "result_blocks": [],
         })
 

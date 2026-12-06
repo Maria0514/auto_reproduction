@@ -62,14 +62,25 @@ def work_dir(tmp_path: Path) -> Path:
     return work
 
 
-def _record(work: Path, value: str, path: str = "summary.json") -> Dict[str, Any]:
-    """跑一次真链：`_build_evidence_ledger` → 取第一条物证记录。"""
+def _record(
+    work: Path,
+    value: str,
+    path: str = "summary.json",
+    key: str = "one_nn_error_exact_theta0",
+) -> Dict[str, Any]:
+    """跑一次真链：`_build_evidence_ledger` → 取第一条物证记录。
+
+    ⟦T-S8-7-6 换发（2026-12-06）⟧ 物证从旧形态 `{path, value}` 换成新形态
+    `{path, key, value}`：③ 已改为"按 key 取出该字段再比"（`T-S8-7-4`），不写 key 会
+    落形态门槛 `KEY_MISSING`，挡在"前缀 / 舍入"两条判据之前 —— 本文件测的就不是
+    `D-S8-06` 了。**结论不变，只改构造**：每条用例仍指着它要验的那个字段。
+    """
     report = {
         "goal_checks": [
             {
                 "description": "1-NN 误差与论文报告同量级",
                 "verdict": "印证上了",
-                "evidence": [{"path": path, "value": value}],
+                "evidence": [{"path": path, "key": key, "value": value}],
             }
         ]
     }
@@ -85,9 +96,12 @@ def test_d_s8_06_prefix_match_is_preserved(work_dir: Path) -> None:
     只可能是前缀匹配仍在生效 —— 这正是"不删旧行为"的守门断言。
     """
     assert _record(work_dir, "0.016")["ok"] is True
-    assert _record(work_dir, "2.91")["ok"] is True
-    # 百分号：现码只做字面前缀匹配，不认百分比语义 ⇒ 文件里就是 "12.3%" 时照旧通过。
-    assert _record(work_dir, "12.3%")["ok"] is True
+    assert _record(work_dir, "2.91", key="speedup")["ok"] is True
+    # 百分号：文件里的字段文本就是 "12.3%"（字符串），前端匹配只做字面前缀匹配、不认
+    # 百分比语义。⟦T-S8-7-6 换发（2026-12-06）⟧ **改的是构造、不是结论**：新形态门槛要求
+    # `value` **恰好是一个数**（`12.3%` 会先落 `VALUE_NOT_A_NUMBER`，那就不再是前缀匹配
+    # 的用例）⇒ 报数值部分 `12.3`，文件里仍是 `12.3%` ⇒ 前缀匹配照旧命中。
+    assert _record(work_dir, "12.3", key="rate")["ok"] is True
 
 
 def test_d_s8_06_rounding_tolerance_passes(work_dir: Path) -> None:
@@ -114,21 +128,27 @@ def test_d_s8_06_fabricated_value_still_fails(work_dir: Path) -> None:
 
 def test_d_s8_06_integer_negative_and_zero_are_covered(work_dir: Path) -> None:
     """④整数 / 负数 / 0.0：按各自小数位处理，且不退化成"任意数都过"。"""
-    assert _record(work_dir, "17")["ok"] is True
+    assert _record(work_dir, "17", key="rounded_int")["ok"] is True
     # 反例：18 与 17 不相等 ⇒ 不通过（"任意数都过"的守门）。
-    assert _record(work_dir, "18")["ok"] is False
+    assert _record(work_dir, "18", key="rounded_int")["ok"] is False
     # 负数：文件 -0.00094 → 舍入到 3 位 = -0.001 ⇒ 通过。
-    assert _record(work_dir, "-0.001")["ok"] is True
+    assert _record(work_dir, "-0.001", key="delta")["ok"] is True
     # 0.0：文件为科学计数法文本 4e-05（前缀 "0.0" 不在文本里）→ 舍入到 1 位 = 0.0 ⇒ 通过。
-    assert _record(work_dir, "0.0", path="zero.json")["ok"] is True
+    assert _record(work_dir, "0.0", path="zero.json", key="tiny")["ok"] is True
     # 反例：同一个 4e-05 报成 0.5 ⇒ 不通过。
-    assert _record(work_dir, "0.5", path="zero.json")["ok"] is False
+    assert _record(work_dir, "0.5", path="zero.json", key="tiny")["ok"] is False
 
 
 def test_d_s8_06_predicate_stays_single_point() -> None:
-    """新判据只许落在单点谓词里：`_verify_evidence` 只调用、不再实现一遍。"""
+    """新判据只许落在单点谓词里：`_verify_evidence` 只调用、不再实现一遍。
+
+    ⟦T-S8-7-6 换发（2026-12-06）⟧ ③ 换参后（`_value_matches_text(value, text)` →
+    `_value_matches_text(value, field_text)`）钉串改成**前缀** `"_value_matches_text(value, "`；
+    它守的两条实质不变：①③ 的判定仍只落在单点谓词里（调用形状仍以 `value` 起头）；
+    ② `Decimal(` / `ROUND_HALF_UP` 不得出现在本函数体。
+    """
     source = inspect.getsource(execution_module._verify_evidence)
-    assert "_value_matches_text(value, text)" in source
+    assert "_value_matches_text(value, " in source
     assert "Decimal(" not in source
     assert "ROUND_HALF_UP" not in source
 

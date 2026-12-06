@@ -705,7 +705,10 @@ def test_cp_5_2_2_ac03_degrade_marker_three_landing_chain(
     _patch_exec_agent(monkeypatch, report={
         "conclusion_level": "部分复现",
         "goal_checks": [],
-        "evidence": [{"path": "summary.json", "value": "0.6667"}],
+        # ⟦T-S8-7-6 换发（2026-12-06）⟧ 旧形态 `{path, value}` → 新形态 `{path, key, value}`：
+        # ③ 已改为按 key 取值（`T-S8-7-4`），不写 key 会落 `KEY_MISSING`、档位被压掉。
+        # **结论不变**：物证仍是 `summary.json` 里的 `pass_rate = 0.6667`。
+        "evidence": [{"path": "summary.json", "key": "pass_rate", "value": "0.6667"}],
         "result_blocks": [],
     })
     exec_out = execution(

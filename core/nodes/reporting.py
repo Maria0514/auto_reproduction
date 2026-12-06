@@ -857,7 +857,8 @@ def _evidence_cell(evidence_ids: Any, by_id: Dict[str, Dict[str, Any]]) -> str:
     """把 ``evidence_ids`` 渲染成物证单元格（`T-S8-3-6`，架构 §5.9 第 9 条）。
 
     - 逐 id 回查台账：`path`（产物文件位置）或 `metric`（论文指标名）+ 数值；
-    - **台账记录 ``ok`` 为假** ⇒ 追加显著标注 `_EVIDENCE_NOT_VERIFIED_LABEL`；
+    - **台账记录 ``ok`` 为假** ⇒ 追加显著标注 `_EVIDENCE_NOT_VERIFIED_LABEL`，
+      并**追加该条的 `reason`**（`T-S8-7-5`：理由首次对用户可见，PRD §4.15.5③）；
     - id 在台账里**查不到** ⇒ 如实写"台账里没有这条"（**不猜、不省略**）；
     - 没有物证 ⇒ "—"（诚实的空，而不是编一条）。
     """
@@ -877,6 +878,20 @@ def _evidence_cell(evidence_ids: Any, by_id: Dict[str, Dict[str, Any]]) -> str:
             text += f" = {_md_escape_inline(value)}"
         if record.get("ok") is not True:
             text += f" {_EVIDENCE_NOT_VERIFIED_LABEL}"
+            # 🔴 理由首次对用户可见（`T-S8-7-5`）：`execution` 早已把 `reason` 定性为
+            # "用户可见"，渲染侧原来只兑现了一半（存了、没印）⇒ 用户只看到"未通过核验"，
+            # 看不到"为什么不成立"。这里把它补上，措辞中性、不指责（reason 文案本身
+            # 说的是"无从核对"，不是"你在造假"）。
+            # 🔴 旧台账（9 键齐全但 `reason` 缺失 / 空串）⇒ **不追加**，不得印出空括号；
+            # 取用 `.get(...)` 而非下标：旧快照没有这个键也不能崩（沿 `R-6` 范式）。
+            # 🔴 转义与脱敏照旧（`AC-S8-20⑦`）：`|` 破表由 `_md_escape_inline` 挡，
+            # 已知敏感值由 `mask_value` 挡。`mask_value` 取**函数内局部导入**：
+            # 本任务的文件边界只允许改 `_evidence_cell` 这一处（不动模块顶部 import）。
+            from core.secrets_store import mask_value
+
+            reason = record.get("reason")
+            if isinstance(reason, str) and reason.strip():
+                text += f"：{_md_escape_inline(mask_value(reason))}"
         cells.append(text)
     return "<br>".join(cells)
 

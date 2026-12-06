@@ -10,6 +10,13 @@
 后半段用**只改一处**的对照构造证明"两条不同的预期会判出不同的档"。
 
 零 LLM、零网络、零配额：只碰 `execution` 的两个纯函数与临时目录。
+
+⟦T-S8-7-6 换发（2026-12-06）⟧ **结论不变，只换构造**：`AC-S8-10` / `AC-S8-11` 的验收
+用例原先用旧形态物证 `{path, value}`；新契约下 ③ 按 `key` 取值（`T-S8-7-4`），不写
+`key` 会落形态门槛 `KEY_MISSING` ⇒ 正向构造也判「仅代码跑通」，两条 AC 的档位可达性
+就测不出来了。8 处物证**逐处补 `key: "top1_acc"`**（指向 `summary.json` 里真实存在的
+那个字段）：正向构造仍过验、反向构造仍因"文件不存在"（`NOT_FOUND`）/ "值对不上"
+（`VALUE_NOT_IN_FILE`）不成立。**`==` 仍是 `==`，没有任何断言被放宽。**
 """
 
 from __future__ import annotations
@@ -67,13 +74,13 @@ def test_ac_s8_10_partial_level_is_reachable_when_two_of_three_hold(work_dir: Pa
         "conclusion_level": LEVEL_PARTIAL,
         "goal_checks": [
             {"description": "top-1 准确率与论文报告的 94.5% 对上", "verdict": "印证上了",
-             "evidence": [{"path": "summary.json", "value": "0.945"}]},
+             "evidence": [{"path": "summary.json", "key": "top1_acc", "value": "0.945"}]},
             {"description": "单组实验下复现脚本可完整跑通", "verdict": "印证上了",
-             "evidence": [{"path": "summary.json", "value": "0.945"}]},
+             "evidence": [{"path": "summary.json", "key": "top1_acc", "value": "0.945"}]},
             {"description": "在第二个数据集上同样成立", "verdict": "无法核实", "evidence": []},
         ],
         # 支撑**档位本身**的物证（封顶③ 的唯一输入）
-        "evidence": [{"path": "summary.json", "value": "0.945"}],
+        "evidence": [{"path": "summary.json", "key": "top1_acc", "value": "0.945"}],
     }
     conclusion, ledger = _judge(report, work_dir, {"top1_acc": 0.945})
 
@@ -99,7 +106,9 @@ def test_ac_s8_10_no_confirmation_falls_to_code_only_and_differs(work_dir: Path)
             {"description": "单组实验下复现脚本可完整跑通", "verdict": "无法核实", "evidence": []},
             {"description": "在第二个数据集上同样成立", "verdict": "无法核实", "evidence": []},
         ],
-        "evidence": [{"path": "nonexistent/summary.json", "value": "0.945"}],
+        # 反向构造：只换"物证指向的文件"（不存在）⇒ NOT_FOUND ⇒ 封顶③；`key` 仍写真实的
+        # 字段名（反向性由"文件不存在"承担，不靠"字段名也不存在"取巧）。
+        "evidence": [{"path": "nonexistent/summary.json", "key": "top1_acc", "value": "0.945"}],
     }
     conclusion, ledger = _judge(report, work_dir, {"top1_acc": 0.945})
 
@@ -123,10 +132,10 @@ def test_ac_s8_11_single_group_without_control_can_reach_top_level(work_dir: Pat
         "conclusion_level": LEVEL_SUCCESS,
         "goal_checks": [
             {"description": "本次 top-1 准确率 94.5% 与论文报告值一致", "verdict": "印证上了",
-             "evidence": [{"path": "summary.json", "value": "0.945"}]},
+             "evidence": [{"path": "summary.json", "key": "top1_acc", "value": "0.945"}]},
         ],
         # 档位物证：同一个文件、同一个数值（七重验钞逐重通过才会 ok=True）
-        "evidence": [{"path": "summary.json", "value": "0.945"}],
+        "evidence": [{"path": "summary.json", "key": "top1_acc", "value": "0.945"}],
     }
     conclusion, ledger = _judge(report, work_dir, {"top1_acc": 0.945})
 
@@ -149,9 +158,9 @@ def test_ac_s8_11_same_paper_loses_top_level_when_value_does_not_match(
         "conclusion_level": LEVEL_SUCCESS,
         "goal_checks": [
             {"description": "本次 top-1 准确率 94.5% 与论文报告值一致", "verdict": "印证上了",
-             "evidence": [{"path": "summary.json", "value": "0.123"}]},
+             "evidence": [{"path": "summary.json", "key": "top1_acc", "value": "0.123"}]},
         ],
-        "evidence": [{"path": "summary.json", "value": "0.123"}],
+        "evidence": [{"path": "summary.json", "key": "top1_acc", "value": "0.123"}],
     }
     conclusion, ledger = _judge(report, work_dir, {"top1_acc": 0.945})
 
