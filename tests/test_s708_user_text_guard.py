@@ -172,6 +172,17 @@ _GUARDED_CONSTANTS: Tuple[Tuple[str, str], ...] = (
     ("core.nodes.execution", "_VERDICT_CONFIRMED"),
     ("core.nodes.execution", "_VERDICT_NOT_CONFIRMED"),
     ("core.nodes.execution", "_VERDICT_UNVERIFIABLE"),
+    # === Sprint 8 批次 7 新增（S8-15 证据形态契约，T-S8-7-7 / CP-7.7-4）===
+    # 六条新 reason：五条形态 / 取值理由（`T-S8-7-4` 接线）+ 一条派生理由（`T-S8-7-2`）。
+    # 它们与上面 13 条 `_EV_REASON_*` **同一条通道**：落台账的 `reason` ⇒ `_evidence_cell`
+    # 印进报告的物证单元格（`T-S8-7-5`）⇒ 用户眼前可见。⇒ 按本文件维护语义逐条进表。
+    # 🔴 六条**同批**进表 + 两个计数**同批** +6（`==` 闭合，禁止留到下一批、禁止放宽成不等式）。
+    ("core.nodes.execution", "_EV_REASON_VALUE_NOT_A_NUMBER"),
+    ("core.nodes.execution", "_EV_REASON_KEY_MISSING"),
+    ("core.nodes.execution", "_EV_REASON_KEY_NOT_FOUND"),
+    ("core.nodes.execution", "_EV_REASON_KEY_AMBIGUOUS"),
+    ("core.nodes.execution", "_EV_REASON_KEY_NOT_APPLICABLE"),
+    ("core.nodes.execution", "_EV_REASON_DERIVED_NOT_EVIDENCE"),
 )
 
 # --------------------------------------------------------------------------- #
@@ -202,10 +213,16 @@ _GUARDED_CONSTANTS: Tuple[Tuple[str, str], ...] = (
 #   ⟦2026-11-21 批次 6（T-S8-6-6）：加 `core.plan_checks._W7_MESSAGE` 一条 ⇒
 #   具名常量 **63**、合计 **108**（term_map **45** + 常量 **63**）；W7 文案经审核页
 #   `st.warning` 直达用户，属本守门收录判据。仍按机制走一遍守门评审，**不是放宽**。⟧
+#   ⟦2026-12-06 批次 7（T-S8-7-7 / CP-7.7-4）：加六条 `_EV_REASON_*`（S8-15 证据形态
+#   契约：`VALUE_NOT_A_NUMBER` / `KEY_MISSING` / `KEY_NOT_FOUND` / `KEY_AMBIGUOUS` /
+#   `KEY_NOT_APPLICABLE` / `DERIVED_NOT_EVIDENCE`）⇒ 具名常量 **69**、合计 **114**
+#   （term_map **45** + 常量 **69**；term_map 本批零改动）。这六条与既有 13 条
+#   `_EV_REASON_*` 同一条通道（台账 `reason` → `_evidence_cell` 印进报告），
+#   ⇒ 按同一维护语义逐条进表，**常量表与两个计数同批落盘**（否则 `==` 闭合当场红）。⟧
 # --------------------------------------------------------------------------- #
 EXPECTED_TERM_LABELS_N: int = 45
-EXPECTED_CONSTANTS_N: int = 63
-EXPECTED_N: int = EXPECTED_TERM_LABELS_N + EXPECTED_CONSTANTS_N  # == 108
+EXPECTED_CONSTANTS_N: int = 69
+EXPECTED_N: int = EXPECTED_TERM_LABELS_N + EXPECTED_CONSTANTS_N  # == 114
 
 # 既有守门黑名单的核心词（只做"没被掏空"的下界校验，
 # 不写成相等——日后清理那 16 处时 `_BLACKLIST` 可能合法扩充）。

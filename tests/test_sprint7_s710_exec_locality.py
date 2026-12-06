@@ -686,11 +686,18 @@ def test_cp_6_6_7_execution_prompt_hash_untouched_by_tool_layer_change() -> None
     新增工作纪律 7 的静态语义约束段（沿用只认代码白名单 / 必须披露 / 不得自报入分子）；
     ⚠ 白名单数据走 HumanMessage 动态段、不进主体（`R-PC4`）。与
     `tests/test_sprint5_t14_execution_prompt.py` 的基线**同一值同步换发**。
+
+    ⚠ ⟦Sp8 / 批次 7 第六次换发（T-S8-7-3 改主体，T-S8-7-7 换发基线，2026-12-06）⟧
+    `6670dbc420657ef2` → `2b353cb6eb7a9c95`（3929 → **4290 字符 / 8213 → 9102 字节**）。
+    改的是**冻结区主体**：证据形态契约（S8-15）—— 两种出处各加 `key` + 「物证的三条硬要求」
+    小节（一个数一条 / 派生值必须标 `derived` 并写清输入 / 字段名照抄产物原文）。⚠ S7-10 的
+    关注面（内联写码 / `cd` 表述 / 不得写代码文件）**照旧零触碰**；与
+    `tests/test_sprint5_t14_execution_prompt.py` 的基线**同一值同步换发**（dev-plan §15.1）。
     """
     import hashlib
 
     actual = hashlib.sha256(_EXECUTION_BODY.encode("utf-8")).hexdigest()[:16]
-    assert actual == "6670dbc420657ef2", (
+    assert actual == "2b353cb6eb7a9c95", (
         f"execution 冻结区又变了（{actual}）—— 改冻结区必须走哈希三件套"
         "（重算写死 + dev-plan §48.1 留档 + 验红）"
     )

@@ -249,7 +249,19 @@ def test_cp_6_2_1_execution_prompt_body_byte_baseline():
     # HumanMessage 动态段（`R-PC4` 字节幂等），**不进主体** —— 主体只多这段规则文本。
     # 改 prompt 后**两处门同时当场红**，打出「当前：6670dbc420657ef2，基线：
     # 60549c438adb3714」（`CP-6.4-10` 活体证明）。⟧
-    EXPECTED_HASH = "6670dbc420657ef2"
+    #
+    # ⟦Sp8 / 批次 7 第六次换发（T-S8-7-3 改主体，T-S8-7-7 换发基线，2026-12-06）⟧
+    # `6670dbc420657ef2` → `2b353cb6eb7a9c95`（3929 → **4290 字符 / 8213 → 9102 字节**）。
+    # 变更内容 = **证据形态契约（S8-15）**：`_EXECUTION_SYSTEM_PROMPT_BODY` 的**两种出处
+    # 各加 `key`**（产物侧 `{path, key, value}` 三键示例；论文值侧 `{metric, value}` 并写明
+    # "论文值没有产物字段可取"）+ 新增「物证的三条硬要求」小节（**一个数一条** / 派生值必须标
+    # `derived` 并写清输入字段 / 字段名照抄产物原文）+ "取不到就换产物或降级为叙述，不要凑"。
+    # ⚠ 仍是**纯字符串常量、零插值、零论文级动态变量**（`CP-7.3-2` 守）。
+    # 主体改完后**两处门同时当场红**，报错原文逐字为：
+    #   「当前：2b353cb6eb7a9c95，基线：6670dbc420657ef2」（本文件 `:254` 那条）
+    #   「execution 冻结区又变了（2b353cb6eb7a9c95）」（s710 `:693` 那条）
+    # 与 `tests/test_sprint7_s710_exec_locality.py` 的基线**同一值同步换发**（dev-plan §15.1）。
+    EXPECTED_HASH = "2b353cb6eb7a9c95"
 
     assert actual_hash == EXPECTED_HASH, (
         f"execution prompt 主体字节已变更（当前：{actual_hash}，基线：{EXPECTED_HASH}）"

@@ -26,6 +26,7 @@ execution_module = importlib.import_module("core.nodes.execution")
 _verify_evidence = execution_module._verify_evidence
 _build_evidence_ledger = execution_module._build_evidence_ledger
 _decide_conclusion = execution_module._decide_conclusion
+_evidence_key = execution_module._evidence_key
 _EVIDENCE_ITEM_SCHEMA = execution_module._EVIDENCE_ITEM_SCHEMA
 
 _EV_REASON_VALUE_NOT_A_NUMBER = execution_module._EV_REASON_VALUE_NOT_A_NUMBER
@@ -273,6 +274,71 @@ def test_cp_7_4_6_pure_qualitative_evidence_still_passes(work: Path) -> None:
     ledger, index = _ledger({"evidence": [{"path": "figure.png"}]}, work)
     assert ledger and ledger[0]["value"] is None and ledger[0]["ok"] is True
     assert index
+
+
+# ===========================================================================
+# T-S8-7-2 / AC-S8-35③ + CP-7.2-6③：派生条目**不计数、不误杀**（运行期用例）
+# ===========================================================================
+def test_cp_7_2_6_derived_evidence_is_not_counted_and_does_not_overkill(work: Path) -> None:
+    """`AC-S8-35③`：`derived` 与输入字段的承载 —— 派生条目照常入台账、**不进引用索引**。
+
+    这一条把 `CP-7.2-6` 的两半（"不计入" 与 "不误杀"）从 `T-S8-7-2` 的**取证脚本**
+    升级为**常驻用例**：派生条目 `ok=true` 也不参与任何计数，而引用它的逐条结论
+    **不会**因此被误杀（`evidence_ids` 只收输入条目）。
+
+    🔴 **改判的诱人错法**：把派生条目放进 `index`（"它也是条证据啊"）⇒ 引用它的
+    `all()` 立刻变假 ⇒ 一条**如实标注了派生**的诚实汇报反而掉档 ⇒ 与 `AR-S8-22③`
+    的取向（奖励诚实、不奖励隐瞒）正相反。
+    """
+    inputs = [
+        {"path": "summary.json", "key": "A", "value": "0.945"},
+        {"path": "summary.json", "key": "B", "value": "0.111"},
+    ]
+    derived = {
+        "path": "summary.json",
+        "key": "gap",
+        "value": "-0.001",
+        "derived": True,
+        "inputs": [{"path": "summary.json", "key": "A"},
+                   {"path": "summary.json", "key": "B"}],
+    }
+    report = {
+        "conclusion_level": "复现成功",
+        "goal_checks": [
+            {"description": "两个输入字段各自成立", "verdict": "印证上了",
+             "evidence": [inputs[0], inputs[1], derived]},
+            {"description": "派生差值与预期一致", "verdict": "印证上了", "evidence": [derived]},
+        ],
+        "evidence": [inputs[0], inputs[1], derived],
+    }
+    ledger, index = _ledger(report, work)
+    by_id = {record["id"]: record for record in ledger}
+    assert [record["id"] for record in ledger] == ["E1", "E2", "E3"]
+    # ① 派生条目照常入台账、拿到 id；输入各自成条且各自过验 ⇒ 它自己 `ok=True`。
+    assert by_id["E3"]["derived"] is True
+    assert by_id["E3"]["ok"] is True
+    assert by_id["E3"]["inputs"] == [{"path": "summary.json", "key": "A"},
+                                     {"path": "summary.json", "key": "B"}]
+    # ② 但**不进引用索引** ⇒ 判档侧眼里根本没有它（"不计数"的结构保证，不是靠过滤）。
+    assert index.get(_evidence_key(derived)) is None
+    assert "E3" not in set(index.values())
+    # ③ 不误杀：一条结论同时引用 [输入1, 输入2, 派生] ⇒ `evidence_ids` 只收前两个、仍判印证上了。
+    conclusion = _decide_conclusion(report, ledger, index, True, None)
+    first, second = conclusion["goal_checks"][0], conclusion["goal_checks"][1]
+    assert first["evidence_ids"] == ["E1", "E2"]
+    assert first["verdict"] == "印证上了"
+    # 只引用派生条目的那条：拿不到 id ⇒ 无法核实（核不了的东西不能算印证上了）。
+    assert second["evidence_ids"] == [] and second["verdict"] == "无法核实"
+    assert conclusion["level"] == "复现成功", "支撑物证成立却被封顶③压掉 —— 派生的 ok 被计数了"
+    # ④ ③ 的前半：**未标 `derived`** 的派生值按普通产物条目走 ③ ⇒ 不成立（文件里没有这个字段）。
+    assert _verify({"path": "summary.json", "key": "gap", "value": "-0.001"}, work) == (
+        False, _EV_REASON_KEY_NOT_FOUND,
+    )
+    # ⑤ 标了 `derived` 但输入**未各自独立成条** ⇒ 不成立 + `DERIVED_NOT_EVIDENCE`（不冒充成立）。
+    ledger_only_derived, index_only_derived = _ledger({"evidence": [derived]}, work)
+    assert ledger_only_derived[0]["ok"] is False
+    assert ledger_only_derived[0]["reason"] == _EV_REASON_DERIVED_NOT_EVIDENCE
+    assert index_only_derived == {}
 
 
 # ===========================================================================
