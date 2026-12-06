@@ -46,7 +46,9 @@ interrupt#2 重跑幂等（S-1 spike CP-S-3 契约，架构 §4.3）：
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 import logging
 import os
@@ -1065,9 +1067,50 @@ _EVIDENCE_ITEM_SCHEMA: Dict[str, Any] = {
             "type": ["string", "null"],
             "description": "论文分析里的指标名（论文值物证才有；产物物证不填）。",
         },
+        # ── S8-15（T-S8-7-2，Q-S8-19①）：物证形态契约的三键 ──────────────────
+        # 🔴 三者**一律不进任何 required**（AR-S8-07；`test_d4` 判顶层 required 恒为三键）：
+        #    列进 required 会把"纯定性物证（图 / 日志）"当场误杀（AC-S8-35⑥ / AR-S8-24）。
+        # 🔴 这是 agent `<result>` 的**结构提示**（同一个片段被三处复用：逐条结论 /
+        #    档位物证 / 结果块），**不是** TypedDict、**不新增任何状态键**（core/state.py
+        #    批次 7 零改动；条目的落盘形状是 `conclusion["evidence_ledger"][i]` 这个下游 dict）。
+        "key": {
+            "type": ["string", "null"],
+            "description": (
+                "这个数在产物文件里的**字段名**（不是『这个数是啥』的描述）；"
+                "`value` 非空时必填。JSON 可写点分路径与 `[0]` / `[字段=值]`；"
+                "CSV/TSV 写列名（可加 `[0]` / `[字段=值]`）；文本、日志、图不支持。"
+            ),
+        },
+        "derived": {
+            "type": "boolean",
+            "description": (
+                "这个数是不是你自己算出来的（差值 / 倍数 / 百分比）；"
+                "是则必须为 true 并写 `inputs`。不填按 false（= 这是从文件里读到的原始值）。"
+            ),
+        },
+        "inputs": {
+            "type": "array",
+            "description": (
+                "派生值的输入字段（只写位置 + 字段名，不写值）；"
+                "那几个输入字段必须各自作为一条独立物证出现。"
+            ),
+            "items": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": ["string", "null"],
+                        "description": "输入字段所在的产物文件相对路径。",
+                    },
+                    "key": {
+                        "type": ["string", "null"],
+                        "description": "输入字段在该文件里的字段名。",
+                    },
+                },
+            },
+        },
         "value": {
             "type": ["string", "null"],
-            "description": "你读到的值 / 论文报的值，原样写成字符串，不得口算或估计。",
+            "description": "该字段的数值，**只放一个**，不得把多个数写成一行。",
         },
         "source_note": {
             "type": ["string", "null"],
@@ -2228,7 +2271,7 @@ def _block_field_text(value: Any) -> Tuple[str, bool, bool]:
 
 def _collect_result_blocks(
     blocks: Any,
-    index: Optional[Dict[Tuple[str, str, str], str]] = None,
+    index: Optional[Dict[Tuple[str, str, str, str], str]] = None,
 ) -> List[Dict[str, Any]]:
     """步骤 4.75：把 agent 汇报的 ``result_blocks`` 收编成**可落 state、可渲染**的块列表。
 
@@ -3761,6 +3804,20 @@ _EV_REASON_METRIC_MISSING: str = "论文分析里没有这个指标的报告值"
 _EV_REASON_METRIC_AMBIGUOUS: str = "论文分析里有几个只差大小写或空格的指标名，认不准说的是哪一个"
 _EV_REASON_NO_VALUE: str = "这条证据没写它对应的数值，无从核对"
 _EV_REASON_VALUE_MISMATCH: str = "它写的数值和论文分析里记下的这个指标对不上"
+# ── S8-15（T-S8-7-2，Q-S8-19④）：证据形态契约新增的六条理由 ────────────────────
+# 🔴 **六条分开**是刻意的（架构 §21.4 第 1 条）：六种"取不到"合成一句，用户读到的
+#    是一句**正确但没用**的话 —— 形式上显式、实质上含糊。
+# 🔴 只是模块级字符串常量：**零新枚举、零新分类维度**，与既有 13 条同族同权。
+# ⚠ `T-S8-7-2` 只**定义**常量；把它们接进 `_verify_evidence` 的形态门槛是 `T-S8-7-4`
+#    的事（本任务不提前接）。逐条进 `_GUARDED_CONSTANTS` 的账在批次 7 收口（`T-S8-7-7`）。
+_EV_REASON_VALUE_NOT_A_NUMBER: str = "这条证据不是一个数：一条证据只能是一个字段里的一个数值"
+_EV_REASON_KEY_MISSING: str = "没写这个数在产物文件里的字段名，无从按字段去取"
+_EV_REASON_KEY_NOT_FOUND: str = "这个文件里没有这个字段"
+_EV_REASON_KEY_AMBIGUOUS: str = "按这个字段名能对上好几处，认不准是哪一处"
+_EV_REASON_KEY_NOT_APPLICABLE: str = "这类产物没有能被确定性定位的字段，取不到数"
+_EV_REASON_DERIVED_NOT_EVIDENCE: str = (
+    "派生值不单独充当证据：要写清它由哪几个字段算出来，那几个字段各自作为一条证据"
+)
 
 
 def _evidence_text(value: Any) -> Optional[str]:
@@ -3838,6 +3895,298 @@ def _value_matches_text(value: str, text: str) -> bool:
             # （不因一个畸形 token 放行整条物证）。
             continue
     return False
+
+
+# ---------------------------------------------------------------------------
+# S8-15（T-S8-7-2，Q-S8-19③）：纯取值器 `_locate_field_value`
+# ---------------------------------------------------------------------------
+# 🔴 **只取值、不做任何判定**：它不回答"这个值对不对"，只回答"这个文件里这条路径
+#    上有没有一个值、值文本是什么"。判定（形态门槛 + 拿值去比）在 `_verify_evidence`
+#    里（接线是 T-S8-7-4）—— 两件事分开，取值器的五类分支才能逐条单测。
+# 🔴 **一次 IO**：只用调用方已经读进来的 `raw_bytes`（`_EVIDENCE_READ_MAX_BYTES = 2 MB`
+#    上限不变），**不二次读盘**（避免 TOCTOU）。
+# 🔴 **禁止试错式格式探测**：后缀决定读取器，`.json` 只按 JSON 解、`.csv`/`.tsv` 只按
+#    对应分隔符的 CSV 解，**绝不"先试 json，失败再试 csv"**（PRD §2 非目标 12）。
+# 🔴 **禁止部分解析**：读不全 / 解码失败 / 解析失败 ⇒ 整条不成立（`read_error`），
+#    **不做部分解析** —— 部分解析出来的值可能恰好等于 `value`，那是假绿。
+
+#: `_locate_field_value` 的返回状态（**不是判定结论**，只是"取到 / 取不到"的分类）。
+#: ⚠ `read_error` 是 `Q-S8-19③` 第 2 条（读不全 / 解析失败 ⇒ `_EV_REASON_READ_ERROR`）
+#: 需要的**第五种**状态：前四种是"查得动"的结果，`read_error` 是"根本查不了"。
+#: 少了它，调用方只能把"解析失败"误报成"没这个字段"（理由误导用户，撞 AR-S8-25）。
+_LOCATE_OK: str = "ok"
+_LOCATE_MISSING: str = "missing"
+_LOCATE_AMBIGUOUS: str = "ambiguous"
+_LOCATE_NOT_APPLICABLE: str = "not_applicable"
+_LOCATE_READ_ERROR: str = "read_error"
+
+_LOCATE_INDEX_RE: "re.Pattern[str]" = re.compile(r"\d+")
+
+
+class _EvidenceDecimal(Decimal):
+    """按**字面量**构造的 ``Decimal``：保留产物里那个数的原文（科学计数法不被展开）。
+
+    🔴 为什么不直接用 ``Decimal``：``str(Decimal("4e-05"))`` = ``"0.00004"`` —— 数值
+    等价、**字面量不等**。而 agent 是从产物文件里**照抄**那个数的（它看到的就是
+    ``4e-05``），报告值也就写成 ``4e-05``；若取值器给的是 ``0.00004``，前缀匹配与舍入
+    容差（后者只认普通十进制）**都过不了** ⇒ 一条本该通过的物证被误杀（`AR-S8-25`）。
+    ⇒ 用 ``Decimal`` 的子类承载原文：**解析仍是 Decimal 解析（不经 float）**，取文本时
+    还原字面量。``json.loads(parse_float=...)`` 传进来的就是原始 token，天然是字面量。
+    """
+
+    def __new__(cls, literal: str) -> "_EvidenceDecimal":
+        instance = super().__new__(cls, literal)
+        instance._literal = literal          # type: ignore[attr-defined]
+        return instance
+
+    def __str__(self) -> str:
+        return getattr(self, "_literal", Decimal.__str__(self))
+
+
+def _locate_split_key(key: str) -> Optional[List[str]]:
+    """把 `key` 拆成三原子序列；语法不成立 ⇒ ``None``（调用方按"取不到"处置）。
+
+    三原子（架构 §21.3，**全部逐字匹配、零归一化**）：
+      - **字段名**：JSON 对象成员 / CSV 列名（点分路径即多段字段名）；
+      - **下标**：``[0]``（0 起；JSON 数组元素 / CSV 数据行，不含表头）；
+      - **选择子**：``[字段=值]``（在该数组元素对象 / 该数据行里按逐字相等选一条）。
+
+    返回的段形如 ``["checks", "theta0.5_quality_matches_exact", "absolute_gap"]`` /
+    ``["rows", "[id=exact]", "error"]`` / ``["speedup", "[method=bh_theta0.5]"]``。
+
+    🔴 **一个 key 至多一个选择子**（组合条件 = 过度工程 ⇒ 换产物）；两个及以上 ⇒ 语法不成立。
+    🔴 字段名里出现 `[` / `]` / 非法括号 ⇒ 语法不成立（不设转义语法，架构 §21.3 被否替代路）。
+    """
+    if not isinstance(key, str) or not key:
+        return None
+    segments: List[str] = []
+    selectors = 0
+    position = 0
+    length = len(key)
+    while position < length:
+        char = key[position]
+        if char == ".":
+            return None                     # 空段（首字符 / 连续点）
+        if char == "[":
+            end = key.find("]", position + 1)
+            if end < 0:
+                return None                 # 括号不配对
+            inner = key[position + 1:end]
+            if not inner or "[" in inner or "]" in inner:
+                return None
+            if _LOCATE_INDEX_RE.fullmatch(inner):
+                if inner != str(int(inner)):  # 只认纯十进制整数（"00" 也不行）
+                    return None
+            else:
+                field, separator, wanted = inner.partition("=")
+                if not separator or not field or not wanted:
+                    return None             # 选择子必须写成 `[字段=值]`
+                if "." in field or "[" in field or "]" in field:
+                    return None
+                selectors += 1
+                if selectors > 1:
+                    return None             # 一个 key 至多一个选择子
+            segments.append(key[position:end + 1])
+            position = end + 1
+        else:
+            start = position
+            while position < length and key[position] not in ".[":
+                position += 1
+            name = key[start:position]
+            if not name or "]" in name:
+                return None
+            segments.append(name)
+        if position < length and key[position] == ".":
+            position += 1
+            if position >= length:
+                return None                 # 结尾的点
+    return segments or None
+
+
+def _locate_scalar_text(value: Any) -> Optional[str]:
+    """把一个**标量**节点转成它的文本；非标量 ⇒ ``None``（取值器不序列化容器）。
+
+    🔴 ``Decimal`` 走 ``str()``：`json.loads(..., parse_float=_EvidenceDecimal)` 保留了
+    **字面量**（``0.0169532`` / ``4e-05`` 都原样），**不得**先 float 再 str —— 二进制
+    表示会把字面量写成别的串，让一个本该通过的前缀匹配失败（那是把 11-28 换个方式重演）。
+    ⚠ 布尔 / ``None`` 也如实给出文本（``true`` / ``false`` / ``null``）：它们不是数，
+    但"字段存在、值是它"这件事必须如实反映，判定由调用方做。
+    """
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, int):
+        return str(value)
+    if value is None:
+        return "null"
+    return None                             # dict / list / 其它容器：没有"字段文本"
+
+
+def _locate_json_value(text: str, segments: List[str]) -> Tuple[str, str]:
+    """JSON 分支：按三原子逐段走树；**浮点按 Decimal 取字面量**（不经 float）。"""
+    try:
+        document = json.loads(text, parse_float=_EvidenceDecimal)
+    except (ValueError, InvalidOperation):
+        # 解析失败 ⇒ 读不了，**不做部分解析**（`_EV_REASON_READ_ERROR`）。
+        return _LOCATE_READ_ERROR, ""
+    node: Any = document
+    for segment in segments:
+        if segment.startswith("["):
+            inner = segment[1:-1]
+            if not isinstance(node, list):
+                return _LOCATE_MISSING, ""
+            if _LOCATE_INDEX_RE.fullmatch(inner):
+                index = int(inner)
+                if index >= len(node):
+                    return _LOCATE_MISSING, ""
+                node = node[index]
+                continue
+            field, wanted = inner.split("=", 1)
+            hits: List[Any] = []
+            for element in node:
+                if not isinstance(element, dict):
+                    continue
+                element_text = _locate_scalar_text(element.get(field))
+                if element_text is not None and element_text == wanted:
+                    hits.append(element)
+            if not hits:
+                return _LOCATE_MISSING, ""
+            if len(hits) > 1:
+                return _LOCATE_AMBIGUOUS, ""
+            node = hits[0]
+        else:
+            if not isinstance(node, dict) or segment not in node:
+                return _LOCATE_MISSING, ""
+            node = node[segment]
+    field_text = _locate_scalar_text(node)
+    if field_text is None:
+        # 路径走通，但那一处是对象 / 数组 ⇒ 没有一个"字段值"可取（不序列化容器）。
+        return _LOCATE_MISSING, ""
+    return _LOCATE_OK, field_text
+
+
+def _locate_csv_table(text: str, delimiter: str) -> Optional[List[List[str]]]:
+    """按**后缀定死的分隔符**解析 CSV/TSV；失败 ⇒ ``None``（不做部分解析）。"""
+    try:
+        rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+    except csv.Error:
+        return None
+    return rows
+
+
+def _locate_csv_value(text: str, delimiter: str, segments: List[str]) -> Tuple[str, str]:
+    """CSV / TSV 分支：`列名` / `列名[下标]` / `列名[选择子]`（分隔符由调用方按后缀定死）。"""
+    rows = _locate_csv_table(text, delimiter)
+    if rows is None:
+        return _LOCATE_READ_ERROR, ""
+    # 表头 = 第一条非空行；数据行 = 其后的非空行（空白行不算数据行）。
+    header_index: Optional[int] = None
+    for index, candidate_row in enumerate(rows):
+        if any(cell.strip() for cell in candidate_row):
+            header_index = index
+            break
+    if header_index is None:
+        return _LOCATE_MISSING, ""
+    header = rows[header_index]
+    data = [row for row in rows[header_index + 1:] if any(cell.strip() for cell in row)]
+
+    if not segments:
+        return _LOCATE_MISSING, ""
+    if segments[0].startswith("["):
+        return _LOCATE_MISSING, ""           # CSV 必须先给列名（列名是唯一的定位入口）
+    column_name = segments[0]
+    if len(segments) > 2:
+        return _LOCATE_MISSING, ""           # 只认 `列名` / `列名[下标]` / `列名[选择子]`
+
+    columns = [index for index, cell in enumerate(header) if cell == column_name]
+    if not columns:
+        return _LOCATE_MISSING, ""
+    if len(columns) > 1:
+        return _LOCATE_AMBIGUOUS, ""         # 重复列名 ⇒ 认不准是哪一列
+    column_index = columns[0]
+
+    row: Optional[List[str]] = None
+    if len(segments) == 1:
+        # 单行汇总表是最常见形态，不该逼 agent 写 `[0]`（0 行 ⇒ missing，多行 ⇒ ambiguous）。
+        if not data:
+            return _LOCATE_MISSING, ""
+        if len(data) > 1:
+            return _LOCATE_AMBIGUOUS, ""
+        row = data[0]
+    else:
+        bracket = segments[1]
+        inner = bracket[1:-1]
+        if _LOCATE_INDEX_RE.fullmatch(inner):
+            index = int(inner)
+            if index >= len(data):
+                return _LOCATE_MISSING, ""
+            row = data[index]
+        else:
+            field, wanted = inner.split("=", 1)
+            field_columns = [index for index, cell in enumerate(header) if cell == field]
+            if not field_columns:
+                return _LOCATE_MISSING, ""
+            if len(field_columns) > 1:
+                return _LOCATE_AMBIGUOUS, ""
+            field_index = field_columns[0]
+            hits = [
+                candidate for candidate in data
+                if field_index < len(candidate) and candidate[field_index] == wanted
+            ]
+            if not hits:
+                return _LOCATE_MISSING, ""
+            if len(hits) > 1:
+                return _LOCATE_AMBIGUOUS, ""
+            row = hits[0]
+
+    if row is None or column_index >= len(row):
+        return _LOCATE_MISSING, ""           # 该行没有这一列（行短于表头）⇒ 取不到
+    return _LOCATE_OK, row[column_index]
+
+
+def _locate_field_value(raw_bytes: bytes, suffix: str, key: str) -> Tuple[str, str]:
+    """**纯取值器**：在 `raw_bytes` 里按 `key` 取出该字段的值文本（不做判定）。
+
+    Args:
+        raw_bytes: 调用方已经读进来的原始字节（上限 `_EVIDENCE_READ_MAX_BYTES`，**不重读**）。
+        suffix: 产物文件后缀（决定读取器；**不猜格式、不试错探测**）。
+        key: 取值路径（三原子：字段名 / `[n]` / `[字段=值]`，见 `_locate_split_key`）。
+
+    Returns:
+        ``(状态, 文本)``，状态 ∈ ``{ok, missing, ambiguous, not_applicable, read_error}``：
+          - ``ok`` + 该字段的值文本（**值对不对不在这里判**）；
+          - ``missing``：没有这个字段 / 下标越界 / 选择子 0 条命中 / 不是标量；
+          - ``ambiguous``：选择子 >1 条命中 / 重复列名 / 无下标且数据行 >1；
+          - ``not_applicable``：文本 / 日志 / 图 / PDF / 不认识的产物 —— **不支持按 key 取数**
+            （只能换产物或降级为叙述，PRD §4.15.3④）；
+          - ``read_error``：读不全（疑似截断）/ UTF-8 严格解码失败 / JSON·CSV 解析失败。
+
+    🔴 **不做任何判定**：本函数不返回"值对不对"，也不读 `value`。形态门槛与比对在
+    `_verify_evidence`（`T-S8-7-4` 接线）。
+    """
+    if not isinstance(raw_bytes, (bytes, bytearray)):
+        return _LOCATE_READ_ERROR, ""
+    raw = bytes(raw_bytes)
+    suffix_text = (suffix or "").lower()
+    if suffix_text not in (".json", ".csv", ".tsv"):
+        return _LOCATE_NOT_APPLICABLE, ""
+    if len(raw) >= _EVIDENCE_READ_MAX_BYTES:
+        # 疑似截断 ⇒ 读不全 ⇒ 不成立（比改前更严一格，AR-S8-25 已登记）。
+        return _LOCATE_READ_ERROR, ""
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return _LOCATE_READ_ERROR, ""
+    segments = _locate_split_key(key)
+    if segments is None:
+        return _LOCATE_MISSING, ""
+    if suffix_text == ".json":
+        return _locate_json_value(text, segments)
+    delimiter = "," if suffix_text == ".csv" else "\t"
+    return _locate_csv_value(text, delimiter, segments)
 
 
 def _verify_evidence(
@@ -4006,8 +4355,8 @@ def _verify_evidence(
     return True, ""
 
 
-def _evidence_key(evidence_item: Any) -> Tuple[str, str, str]:
-    """物证去重键：``(("P", path) 或 ("B", metric), value)`` 的三元展开（架构 §16.3.2）。
+def _evidence_key(evidence_item: Any) -> Tuple[str, str, str, str]:
+    """物证去重键：``(kind, src, key, value)`` 的**四元**展开（架构 §16.3.2 + §21.1 第 4 条）。
 
     **两个命名空间分开**（``P`` = 本次跑出来的产物，``B`` = 论文报告的），防止某个
     位置串恰好等于某个指标名而被并成一条。``source_note`` **不进键** —— 同一条物证
@@ -4015,21 +4364,32 @@ def _evidence_key(evidence_item: Any) -> Tuple[str, str, str]:
     优先"同款确定性取向）。畸形记录（两者都有 / 都无）落第三个命名空间 ``X`` +
     原始内容的确定性序列化：它们也各自成一条，且相同的畸形只占一条。
 
-    🔴 收编方（goal_checks / 结果块）拿各处就地写的 ``{path, value}`` /
+    🔴 **`key` 必须进键**（v3.2 / S8-15）：否则 ``{path: summary.json, key: speedup,
+    value: "1"}`` 与 ``{path: summary.json, key: epochs, value: "1"}`` 会**并成一条** ⇒
+    按 `epochs` 引用它的逐条结论会指到 `speedup` 那条记录（**引用漂移**）。
+    - 产物侧（``P``）：``("P", path, key, value)`` —— `key` 原样（缺省空串）；
+    - 论文值侧（``B``）：``("B", metric, "", value)`` —— `key` 对论文值无意义（§21.7 第 4 条）；
+    - 畸形（``X``）：``("X", 序列化, "", value)``。
+
+    🔴 收编方（goal_checks / 结果块）拿各处就地写的 ``{path, key, value}`` /
     ``{metric, value}`` 查同一份索引 ⇒ **三处引用必然指向同一个 id**，
     "引用漂移"在结构上不可能发生。
     """
     item = evidence_item if isinstance(evidence_item, dict) else {}
     path = _evidence_text(item.get("path"))
     metric = _evidence_text(item.get("metric"))
+    key = _evidence_text(item.get("key")) or ""
     value = _evidence_text(item.get("value")) or ""
     if (path is None) == (metric is None):
         return (
             "X",
             json.dumps(evidence_item, ensure_ascii=False, sort_keys=True, default=str),
+            "",
             value,
         )
-    return ("P", path, value) if path is not None else ("B", metric or "", value)
+    if path is not None:
+        return ("P", path, key, value)
+    return ("B", metric or "", "", value)
 
 
 def _iter_reported_evidence(report: Optional[Dict[str, Any]]) -> List[Any]:
@@ -4051,12 +4411,82 @@ def _iter_reported_evidence(report: Optional[Dict[str, Any]]) -> List[Any]:
     return items
 
 
+def _evidence_inputs(raw: Any) -> List[Dict[str, str]]:
+    """把 agent 写的 ``inputs`` 收成 ``[{path, key}]``（只留位置与字段名，逐项脱敏）。
+
+    🔴 收窄成**两个键**是刻意的（架构 §21.1 第 3 条末）：值由那几条**独立条目**自己带，
+    重复落盘必然漂移（§19.1 同款理由否过"明细进 `step_reconciliation`"）。非 dict 项
+    直接丢（台账只记位置，不记它的畸形形态 —— 畸形导致的"不计入"由第二遍的
+    `_EV_REASON_DERIVED_NOT_EVIDENCE` 说清）。
+    """
+    out: List[Dict[str, str]] = []
+    if isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            out.append(
+                {
+                    "path": (mask_value(_evidence_text(entry.get("path"))) or ""),
+                    "key": (mask_value(_evidence_text(entry.get("key"))) or ""),
+                }
+            )
+    return out
+
+
+def _settle_derived_evidence(
+    record: Dict[str, Any],
+    raw_item: Dict[str, Any],
+    reported: Dict[Tuple[str, str], bool],
+) -> None:
+    """**第二遍**：补算派生条目的 ``ok`` / ``reason``（只用于展示与理由，**不进任何计数**）。
+
+    判据（架构 §21.2 第 3 条，逐字）：
+      ① 条目自己标了 ``derived=true``（第二遍只遍历这类条目，恒真）；
+      ② ``inputs`` 非空，且每项形如 ``{path, key}``（两个都是非空字符串）；
+      ③ 每个 input 在**本次汇报**里能找到**同 `(path, key)` 的非派生条目**；
+      ④ 那几个输入条目**各自过验**（`AR-S8-22③` 的原文口径："inputs 里的条目不过验
+         ⇒ 它不成立"）。
+
+    🔴 第 ④ 条**不是**"把派生条目自己送进 `_verify_evidence`"（架构 §21.2 第 4 条明令
+    它不进验钞：派生值在文件里本就没有，核它只会得到"没这个字段"这种误导性理由）。
+    🔴 不满足 ⇒ ``ok=false`` + `_EV_REASON_DERIVED_NOT_EVIDENCE`；满足 ⇒ ``ok=true``。
+    ⚠ **这个 ok 不参与任何判定**：派生条目根本进不了引用索引（`_build_evidence_ledger`
+    的 `index` 不收它）⇒ 封顶③ 与 `_decide_conclusion` 一个字都不用动。
+    """
+    raw_inputs = raw_item.get("inputs")
+    failed = False
+    all_inputs_ok = True
+    if not isinstance(raw_inputs, list) or not raw_inputs:
+        failed = True
+    else:
+        for entry in raw_inputs:
+            if not isinstance(entry, dict):
+                failed = True
+                break
+            path = _evidence_text(entry.get("path"))
+            key = _evidence_text(entry.get("key"))
+            if path is None or key is None:
+                failed = True
+                break
+            if (path, key) not in reported:
+                failed = True
+                break
+            if not reported[(path, key)]:
+                all_inputs_ok = False
+    if failed or not all_inputs_ok:
+        record["ok"] = False
+        record["reason"] = _EV_REASON_DERIVED_NOT_EVIDENCE
+        return
+    record["ok"] = True
+    record["reason"] = ""
+
+
 def _build_evidence_ledger(
     report: Optional[Dict[str, Any]],
     code_output_dir: str,
     extra_commands: Optional[List[str]],
     baseline_results: Optional[Dict[str, Any]],
-) -> Tuple[List[Dict[str, Any]], Dict[Tuple[str, str, str], str]]:
+) -> Tuple[List[Dict[str, Any]], Dict[Tuple[str, str, str, str], str]]:
     """建证据台账：去重 → **逐条只验钞一次** → 按首次出现顺序分配 ``E1``/``E2``…
 
     返回 ``(台账, 去重键 → id 的索引)``；索引供收编方回填 ``evidence_ids``。
@@ -4066,30 +4496,68 @@ def _build_evidence_ledger(
     方案 B（agent 自造 id）被否决的理由值得留在这里：那等于引入一个 agent 自造的
     命名空间，而"自造命名空间 + 撞名怎么办"正是本 Sprint 要拆掉的那套东西的同构物。
 
+    🔴 **两遍次序写死**（S8-15 / 架构 §21.2 第 5 条）：第一遍按
+    `_iter_reported_evidence` 的遍历序逐条分配 ``E1``/``E2``…（**派生条目也拿 id**，
+    只是**不进 `index`**）；第一遍结束后再补算派生条目的 ``ok`` / ``reason``（它要查
+    "输入条目是否各自成立"，那是第一遍的产物）。⇒ **id 分配顺序与改前逐条相同**。
+
+    🔴 **派生条目进不了引用索引** = 本裁定的全部机制：判档侧取 id 的唯一来源就是
+    ``index.get(_evidence_key(item))`` ⇒ 派生条目在 `_decide_conclusion` 眼里根本
+    不存在（没有 id 可被引用）⇒ **既不计数、也不误杀**，而封顶③ 那一行
+    ``if not any(...)`` 与 `_decide_conclusion` **一个字都不用改**（`AR-S8-04` 不动）。
+
     脱敏出口（架构 §9.3）：落台账的位置串 / 指标名 / 数值 / 来源自述一律过 mask_value
     —— 它们全是 agent 自由书写、且会随报告展示出去的文本。⚠ **验钞用的是脱敏前的
     原样串**（脱敏后的串拿去读盘必然读不到），台账里存的是脱敏后的串。
     """
     ledger: List[Dict[str, Any]] = []
-    index: Dict[Tuple[str, str, str], str] = {}
+    index: Dict[Tuple[str, str, str, str], str] = {}
+    #: 第一遍产出的派生条目：`(台账记录, agent 原样条目)`，供第二遍补算 ok / reason。
+    derived_items: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+    #: 本次汇报里**非派生产物条目**的 `(path, key) -> 过没过验`（派生条目的输入核对只认这份）。
+    reported_pairs: Dict[Tuple[str, str], bool] = {}
+    #: 去重（含派生条目）：派生条目不在 `index` 里，若沿用 `if key in index` 就**不去重**了。
+    seen_keys: set = set()
     for item in _iter_reported_evidence(report):
         key = _evidence_key(item)
-        if key in index:
+        if key in seen_keys:
             continue  # 同键首见优先：source_note 不进键，重复引用不重复验钞
-        ok, reason = _verify_evidence(item, code_output_dir, extra_commands, baseline_results)
+        seen_keys.add(key)
+        item_dict = item if isinstance(item, dict) else {}
         eid = f"E{len(ledger) + 1}"
-        index[key] = eid
         record: Dict[str, Any] = {"id": eid}
         if key[0] == "P":
             record["path"] = mask_value(key[1]) or ""
         elif key[0] == "B":
             record["metric"] = mask_value(key[1]) or ""
-        record["value"] = (mask_value(key[2]) or "") if key[2] else None
-        note = _evidence_text(item.get("source_note")) if isinstance(item, dict) else None
+        record["key"] = (mask_value(key[2]) or None) if key[0] == "P" and key[2] else None
+        record["value"] = (mask_value(key[3]) or "") if key[3] else None
+        note = _evidence_text(item_dict.get("source_note"))
         record["source_note"] = (mask_value(note) or "") if note else ""
-        record["ok"] = ok
-        record["reason"] = reason
+        # 🔴 `derived` 只认严格 `is True`（JSON 布尔）：缺省 false 的语义是"这是原始值"，
+        #    不是"未知"（架构 §21.1 第 3 条）；不做字符串归一化。
+        derived = item_dict.get("derived") is True
+        record["derived"] = derived
+        record["inputs"] = _evidence_inputs(item_dict.get("inputs")) if derived else []
+        record["ok"] = False
+        record["reason"] = ""
+        if derived:
+            # 派生条目**不进 `_verify_evidence`**（架构 §21.2 第 4 条）：派生值在文件里
+            # 本来就没有，核它只会得到"没这个字段"这种误导性理由 ⇒ 在穿账前分流。
+            derived_items.append((record, item_dict))
+        else:
+            ok, reason = _verify_evidence(item, code_output_dir, extra_commands, baseline_results)
+            record["ok"] = ok
+            record["reason"] = reason
+            index[key] = eid
+            item_path = _evidence_text(item_dict.get("path"))
+            if key[0] == "P" and item_path is not None:
+                # 同一 (path, key) 首见优先：派生条目的输入核对只认"本次汇报里出现过"。
+                reported_pairs.setdefault((item_path, key[2]), ok)
         ledger.append(record)
+    # ── 第二遍：派生条目的 ok / reason（只用于展示与理由，不进任何计数）──────────
+    for record, raw_item in derived_items:
+        _settle_derived_evidence(record, raw_item, reported_pairs)
     return ledger, index
 
 
@@ -4113,7 +4581,7 @@ _VERDICTS: Tuple[str, ...] = (
 def _decide_conclusion(
     report: Optional[Dict[str, Any]],
     ledger: List[Dict[str, Any]],
-    index: Dict[Tuple[str, str, str], str],
+    index: Dict[Tuple[str, str, str, str], str],
     exit_ok: bool,
     recon: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
