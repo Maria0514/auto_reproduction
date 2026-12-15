@@ -44,7 +44,7 @@ $env:PYTHONUTF8 = "1"
 | AC-S8-27 至 AC-S8-31 | [单步预算](test-reports/2026-11-21_t-s8-6-6-w7-budget.md) · [复用检查](test-reports/2026-11-21_t-s8-6-4-ledger.md) · [完成数](test-reports/2026-11-21_t-s8-6-5-m3.md) · [披露](test-reports/2026-11-21_t-s8-6-7-disclose.md) | 批次 6 已交付。部分检查使用未入库的临时脚本 |
 | AC-S8-32 至 AC-S8-34 | [等待超时](test-reports/2026-11-21_t-s8-6-2-panea-watchdog.md) · [页面恢复](test-reports/2026-11-21_t-s8-6-3-paneb-copy.md) · [验收](test-reports/2026-11-21_t-s8-6-8-closeout.md) | 验证超时后有状态、有出口、有记录。仍需排查卡住原因 |
 | AC-S8-35 | [字段核验](../../tests/test_sprint8_b7_evidence_shape.py) · [失败原因和旧任务](../../tests/test_sprint8_b7_reason_and_literal.py) | 批次 7 已交付。复测时把缺字段、值不符、格式不支持分开 |
-| AC-S8-36 | [批次 8 验收用例](dev-plan.md) | 尚未实现。原始数据重放和构造测试都需要 |
+| AC-S8-36 | [批次 8 验收用例](dev-plan.md) | 尚未实现。12 月 8 日的原始案例测“无法核实”。另测有充分证据的反例，检查保留四档、单列说明、直接出报告且不改码 |
 
 ### W6 的四个容易混淆的检查
 
