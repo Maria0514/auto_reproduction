@@ -1982,7 +1982,7 @@ def _run_execution_agent(
         if (state.get("_assessment") or {}).get("repair", {}).get("kind") == "experiment":
             _prev_ledger = None
         _plan_steps = plan.get("execution_steps") if isinstance(plan, dict) else None
-        carryover: Dict[str, Any] = _precheck_carryover(
+        carryover: Dict[str, Any] = {} if "step_outputs" in state else _precheck_carryover(
             _plan_steps,
             work_dir,
             _prev_ledger if isinstance(_prev_ledger, dict) else None,
@@ -2043,6 +2043,9 @@ def _run_execution_agent(
         context = _build_execution_agent_context(state, work_dir, plan, _code_audit)
         numbered = structured(plan) or (state.get("_assessment") or {}).get("version") == 1
         if numbered:
+            if "step_outputs" in state:
+                system_prompt = system_prompt.partition("6. 修复回合请")[0]
+                context["step_outputs"] = state["step_outputs"]
             system_prompt = system_prompt.partition("四档口径（")[0] + (
                 "本阶段只执行实验，不调用 extract_results.py，不评级。原始产物必须保留。"
                 "收尾在 <result>...</result> 内输出 JSON，包含 "
@@ -2208,9 +2211,7 @@ def _run_execution_agent(
 #   · 门控当初防的是「`success` 的**指标分子**变成 agent 自报」（`len(metrics) >= 1` 那个
 #     合取项）；而 `T-S8-2-8` 已把 `success` 改由四档 `level` 派生 ⇒ **`metrics` 从此不再是
 #     `success` 的分子**，那件事**从根上消解**了。这就是废止它的**技术前提**。
-#   · ⚠ **后人别把这里读成"放松了防线"**：防假绿的职责已由**七重验钞**接管（产物侧五重 +
-#     论文值侧两重，架构 v2.4 §16.3.2；`P-S8-36` 口径注：留档原文说的"五重"是 v1.3 之前的
-#     称呼，现已扩为七重）。
+#   · 产物和论文报告值分别按 AC-S8-06 核验，命令文本不用于推断文件写入。
 #   · ⇒ **这一段不是"少了三行检查"，是"检查换了更硬的一套"。**
 #
 # ⚠ 架构 §16.6 **备选 B 不启用**：块为空时**不得**用扫盘结果拼一个写死两列的块 —— 那个
@@ -3102,7 +3103,8 @@ def _settle_carryover(
         if not isinstance(entry, dict) or not entry.get("carried"):
             continue
         step = steps[idx] if isinstance(idx, int) and 0 <= idx < len(steps) else None
-        outputs = _declared_output_paths(step)
+        outputs = (carryover["step_outputs"][idx] if "step_outputs" in carryover
+                   else _declared_output_paths(step))
         if not outputs:
             continue  # 无声明产物 ⇒ ② 不适用（准入时同口径）
         prev_items = (prev_steps.get(idx) or {}).get("fingerprint") or {}
@@ -3173,6 +3175,8 @@ def _build_run_ledger(
         plan_cmd = (_extract_command_str(step) or "").strip()
         entry = entries.get(i) if isinstance(entries, dict) else None
         reason = str((entry or {}).get("reason") or "")
+        paths = (carryover["step_outputs"][i] if "step_outputs" in carryover
+                 else _declared_output_paths(step))
         if runs:
             argv = [str(c) for c in (runs[-1].command or [])]
             record: Dict[str, Any] = {
@@ -3181,7 +3185,7 @@ def _build_run_ledger(
                 # 归属来源：本轮执行。命令取**真实执行的那条 argv**（逐字可追溯），
                 # 而不是计划里怎么写——"改了什么命令"本身就是要留痕的事实。
                 "command": mask_value(" ".join(argv)) or "",
-                "declared_outputs": _declared_output_paths(step),
+                "declared_outputs": paths,
                 "origin": _STEP_ORIGIN_RUN,
                 "reason": reason,
                 "ended_at": ended_at,
@@ -3195,7 +3199,7 @@ def _build_run_ledger(
                 "index": i,
                 "step_name": mask_value(_step_display_name(step, i)) or "",
                 "command": mask_value(plan_cmd) or "",
-                "declared_outputs": _declared_output_paths(step),
+                "declared_outputs": paths,
                 "origin": _STEP_ORIGIN_CARRY,
                 "reason": reason or "三道核验通过",
                 # 完成时点 = **上轮**那一步的落账时点（不是本轮收尾）——沿用的语义就是
@@ -3211,7 +3215,7 @@ def _build_run_ledger(
                 "index": i,
                 "step_name": mask_value(_step_display_name(step, i)) or "",
                 "command": mask_value(plan_cmd) or "",
-                "declared_outputs": _declared_output_paths(step),
+                "declared_outputs": paths,
                 "origin": _STEP_ORIGIN_RUN,
                 "reason": revoked_reason or reason or "本轮未执行，需重跑",
                 "ended_at": None,
@@ -3791,7 +3795,7 @@ def _apply_no_verifiable_output(
 
 
 # ---------------------------------------------------------------------------
-# 步骤 4.75（sp8 S8-04，T-S8-2-5）：证据台账建账 + 七重验钞
+# 步骤 4.75（sp8 S8-04，T-S8-2-5）：证据台账建账与核验
 # ---------------------------------------------------------------------------
 # ⚠ 与上一节的重号**已消解**（T-S8-2-7 删掉 NO_METRICS 合流后，"4.75"只属本节）。
 #   批次 2 内部串行改同一文件，**T-S8-2-5 当时只加不改**（T-S8-2-2 已声明该纪律）。
@@ -3815,7 +3819,6 @@ _EVIDENCE_READ_MAX_BYTES: int = 2_000_000
 _EV_REASON_SOURCE_MISSING: str = "这条证据既没写产出文件的位置，也没写论文里的指标名，无从核对"
 _EV_REASON_SOURCE_AMBIGUOUS: str = "这条证据同时写了产出文件的位置和论文里的指标名，看不出它到底出自哪一边"
 _EV_REASON_OUT_OF_SCOPE: str = "这个位置不在本次复现产出的目录里，不能当作本次跑出来的证据"
-_EV_REASON_IN_EXTRA_COMMAND: str = "这个位置出现在计划之外临时敲的命令里，不能当作本次复现的证据"
 _EV_REASON_NOT_FOUND: str = "按这个位置找不到文件"
 _EV_REASON_UNREADABLE: str = "这个位置不是一个能读的文件（可能是一个目录，或者没有读取权限）"
 _EV_REASON_READ_ERROR: str = "读这个文件的时候出错了，无从核对"
@@ -3844,8 +3847,8 @@ _EV_REASON_DERIVED_NOT_EVIDENCE: str = (
 def _evidence_text(value: Any) -> Optional[str]:
     """物证里的标量 → 用于匹配的字符串；缺失 / 空白一律归 ``None``。
 
-    🔴 **空白必须归 None，不能当成"写了一个空值"**：论文值侧第⑦重是双向前缀匹配，
-    而任何串都以空串开头 ⇒ 空 value 会**无条件通过**第⑦重，是一条不打自招的假绿
+    🔴 **空白必须归 None，不能当成"写了一个空值"**：论文值侧第⑥重是双向前缀匹配，
+    而任何串都以空串开头 ⇒ 空 value 会**无条件通过**第⑥重，是一条不打自招的假绿
     通道。归 None 之后它走"没写数值"那条出口（不成立），语义正确。
     （产物侧第③重同理：``"" in text`` 恒真；只是那一侧"通过"本就是无数值物证的
     正路，所以那边归 None 只是把台账键写干净，不改判定。）
@@ -4293,7 +4296,7 @@ def _verify_evidence(
     extra_commands: Optional[List[str]],
     baseline_results: Optional[Dict[str, Any]],
 ) -> Tuple[bool, str]:
-    """七重验钞：产物侧五重 + 论文值侧两重，**该出处对应的各重全过才采信**。
+    """产物四项检查，论文值两项检查。extra_commands 只为兼容旧调用保留。
 
     🔴 **能力边界不许对外含糊**（PRD §4.4 第 5 条 / R-S8-01）：本函数能验的是
     **物证真伪** —— 位置是不是真的、文件读不读得出来、那个数是不是真在里面、
@@ -4301,12 +4304,12 @@ def _verify_evidence(
     那一步由 agent 照计划里写的那条本篇达标线自己判。两者不得混为一谈。
 
     🔴 **按「出处」二选一，各走各的核验**（``path`` 与 ``metric`` 互斥且必居其一）：
-      - **本次跑出来的**（带 path）→ ④落在本次代码目录之下 ⑤未在计划外命令参数里
-        字面出现 ①位置真实存在 ②文件可读 ③按 `key` 取到该字段的值文本再比对
+      - **本次跑出来的**（带 path）→ ④落在本次代码目录之下
+        ①位置真实存在 ②文件可读 ③按 `key` 取到该字段的值文本再比对
         （**前缀匹配 ∨ 按所报小数位舍入后相等**，单点谓词 `_value_matches_text`，
         D-S8-06）；
-      - **论文报告的**（带 metric）→ ⑥指标名能在送进来的那份论文报告值里查到
-        ⑦数值与该指标的记录双向前缀匹配。
+      - **论文报告的**（带 metric）→ ⑤指标名能在送进来的那份论文报告值里查到
+        ⑥数值与该指标的记录双向前缀匹配。
     两者都有 / 都无 ⇒ 不成立 + WARNING（**畸形不静默吞**，已知 bug 模式 #3）。
 
     ⚠ **这不是"按证据形态分支"，不违反 AC-S8-08②**（PRD v4.1 边界澄清）：禁的是按
@@ -4319,14 +4322,14 @@ def _verify_evidence(
     全不成立则走既有封顶 3）。**不得另写一条"论文值对不上则降档"的分支**——既有
     两个出口已完全覆盖，写第二处必然与第一处打架。
 
-    🔴 **七重写在同一个函数体里是刻意的**：CP-2.5-7（不读本篇达标线）与 CP-2.5-12③
+    🔴 **各项检查写在同一个函数体里是刻意的**：CP-2.5-7（不读本篇达标线）与 CP-2.5-12③
     （不得出现归一化模糊匹配）都是**对本函数体的静态审查**；拆成小函数会让静态断言
     的射程漏掉被拆出去的那部分，等于给自己留一条审查看不见的后门。
 
-    ⚠ **形态门槛不是第八重**（S8-15 / PRD §4.15.4）：它落在 ② 之后、③ 之前，判的是
+    ⚠ **形态门槛不单独计数**（S8-15 / PRD §4.15.4）：它落在 ② 之后、③ 之前，判的是
     "这条证据能不能进入取值比对"（`value` 是否恰好一个数 / `key` 是否写了 / 产物类型
     是否支持按字段取值），**不增加判定"重"数**，也不碰四条封顶与 `_decide_conclusion`。
-    它只在 `value` 非空时生效：`value` 为空 ⇒ 走既有 ①②④⑤，纯定性物证不倒退。
+    它只在 `value` 非空时生效：`value` 为空 ⇒ 走既有 ①②④，纯定性物证不倒退。
 
     ⚠ **局限如实登记，不得包装成"杜绝编造"**（架构 §16.3.2）：论文值侧挡的是
     "把 0.95 编成 0.61"这一档量级的改动，**挡不住"把 0.62 报成 0.6"**——后者仍能
@@ -4347,7 +4350,7 @@ def _verify_evidence(
         )
         return False, _EV_REASON_SOURCE_AMBIGUOUS if both else _EV_REASON_SOURCE_MISSING
 
-    # ── 论文值物证：第⑥⑦重（架构 §16.3.2，AR-S8-14 的唯一挡板）
+    # ── 论文值物证：第⑤⑥重（架构 §16.3.2，AR-S8-14 的唯一挡板）
     if metric is not None:
         # 🔴 baseline_results 为空 ⇒ 一律不成立，且**这条零误伤，理由是结构性的**：
         # _build_execution_agent_context 只注入这一份论文报告值，**不注入整个论文分析、
@@ -4358,7 +4361,7 @@ def _verify_evidence(
         # 察觉的情况下把本重核验掏空。** 改注入面之前先回来读这段。
         if not isinstance(baseline_results, dict) or not baseline_results:
             return False, _EV_REASON_NO_BASELINE
-        # 🔴 第⑥重 = **精确匹配，仅大小写与首尾空白不敏感，此外一字不差**。
+        # 🔴 第⑤重 = **精确匹配，仅大小写与首尾空白不敏感，此外一字不差**。
         # **绝不做归一化模糊匹配**：reporting 的 _normalize_group_key（把非字母数字
         # 一律 re.sub 成下划线）+ _match_metrics_group 那套正是 S7-13 真跑挖出的歧义源，
         # 本 Sprint 正在删它们 —— **不能在隔壁重建一个同型物**。不做模糊匹配零成本：
@@ -4381,14 +4384,13 @@ def _verify_evidence(
         recorded = _evidence_text(baseline_results[hits[0]])
         if recorded is None:
             return False, _EV_REASON_METRIC_MISSING
-        # 🔴 第⑦重 = **双向**前缀匹配（"0.62" 与 0.6201 互相成立）。严格相等不可取：
+        # 🔴 第⑥重 = **双向**前缀匹配（"0.62" 与 0.6201 互相成立）。严格相等不可取：
         # 浮点字符串化（0.62 vs 0.6200000000000001）会造成大面积误伤。
         if not (value.startswith(recorded) or recorded.startswith(value)):
             return False, _EV_REASON_VALUE_MISMATCH
         return True, ""
 
-    # ── 产物物证：第①~⑤重。判序 = 先判"这算不算本次的东西"（④⑤，纯字符串、零 IO、
-    #    且是安全面），再判"东西在不在、读不读得出、数对不对"（①②③）。
+    # 先判断目录边界（④），再检查文件存在、可读和数值匹配（①②③）。
     # 走到这里 metric 必为 None ⇒ 由上面的互斥判据，path 必非 None；显式取出一份
     # 非可选的局部量，让类型检查看得见这个不变量（而不是靠 assert 在运行期兜）。
     artifact_path: str = path or ""
@@ -4423,13 +4425,6 @@ def _verify_evidence(
     if not (target == base or target.is_relative_to(base)):
         return False, _EV_REASON_OUT_OF_SCOPE
 
-    # 🔴 第⑤重 = **只查计划外命令**（PRD §4.9.5 措施 3）：计划步骤写出的文件完全不受
-    # 影响 ⇒ 正常复现零误伤。口径 = **字面子串包含**（原样串出现在任一条计划外命令的
-    # 任一参数里即判不成立）。数据源是对账产出的计划外命令清单。
-    for cmd in extra_commands or []:
-        if isinstance(cmd, str) and artifact_path in cmd:
-            return False, _EV_REASON_IN_EXTRA_COMMAND
-
     if not target.exists():                      # 第①重
         return False, _EV_REASON_NOT_FOUND
     if not target.is_file():                     # 第②重（目录 / 非常规文件）
@@ -4451,9 +4446,9 @@ def _verify_evidence(
     if value is None:
         return True, ""
 
-    # ── 形态门槛（**②后 ③前**；不是第八重，`AR-S8-24` / 架构 §21.5 第 3 条）──────────
+    # ── 形态门槛（**②后 ③前**，`AR-S8-24` / 架构 §21.5 第 3 条）──────────
     # 🔴 位置写死在这里有理由：放在函数最前面会让"文件都不存在"被报成"形态不合法"，
-    #    理由误导用户，也把 ①②④⑤ 的既有理由整体换掉（架构 §21.5 第 3 条）。
+    #    理由误导用户，也把 ①②④ 的既有理由整体换掉（架构 §21.5 第 3 条）。
     # 🔴 只在 value 非空时生效：value 为空 ⇒ 上面一行已经早返，纯定性物证不受影响
     #    （`AC-S8-35⑥` / `AR-S8-24`）。
     # 🔴 论文值侧（metric）在这段之前已经 return，形态门槛整体不适用（§21.7 第 4 条）。
@@ -5506,13 +5501,24 @@ def execution(state: GlobalState) -> dict:
     # resume 时本函数体整体重跑、子图从 checkpoint 恢复（工具历史不重放，B2 门禁）。
     # 收尾只认工具执行的真实 sandbox 结果（收集器 + messages 回读），不认 agent 自述（R-S4-01）。
     numbered = structured(plan) or (state.get("_assessment") or {}).get("version") == 1
+    approved_run = None
+    root = Path(work_dir).resolve()
     if numbered:
         from core.nodes import assessment as stages
-        resumed = stages.resume(state, Path(work_dir).resolve(), plan)
+        from core.nodes import resumption as reuse
+        resumed = stages.resume(state, root, plan)
         if resumed is not None:
             return resumed
-    before = inventory(Path(work_dir).resolve()) if numbered else {}
-    agent_out = _run_execution_agent(state, work_dir, plan)
+    before = inventory(root) if numbered else {}
+    mapped = numbered and "step_outputs" in state
+    if mapped:
+        pending_run = stages.prepare_run(state, root, plan)
+        if isinstance(pending_run, dict):
+            return pending_run
+        mapped_outputs, approved_run = pending_run
+    agent_out = approved_run or _run_execution_agent(state, work_dir, plan)
+    if mapped:
+        agent_out.carryover["step_outputs"] = mapped_outputs
     prep = agent_out.prep  # 可能为 None（agent 未调 prepare / 子图降级）→ 下游 Optional 分支
     run_results = agent_out.run_results
 
@@ -5532,7 +5538,13 @@ def execution(state: GlobalState) -> dict:
         )
 
     # 步骤 3：错误分类。
-    feedback = _classify_execution(prep, run_results)
+    effective_results = run_results
+    if numbered:
+        recovered = reuse.recovered_probes(root, agent_out, plan.get("execution_steps") or [])
+        if recovered:
+            effective_results = [rr for i,rr in enumerate(run_results) if i not in recovered]
+            carryover["recovered"] = sorted(recovered)
+    feedback = _classify_execution(prep, effective_results)
 
     # 步骤 4 / 4.4 / 4.5：〔T-S8-2-10，2026-10-21〕**整段退场** —— 原处为空。
     # `metrics` / `metrics_groups` 两个本地量已随四个函数一并消失（见上文那一段留痕）。
@@ -5582,7 +5594,15 @@ def execution(state: GlobalState) -> dict:
     # **真因（步骤没跑完）而不是果（没交出东西）**。
     # exit_ok 单点计算保持不变，与分类器同套 _effective_runs 口径。
     _prep_ok = bool(agent_out.prep.success) if agent_out.prep is not None else bool(run_results)
-    _exit_ok = _prep_ok and all(r.exit_code == 0 for r in _effective_runs(run_results))
+    _exit_ok = _prep_ok and all(r.exit_code == 0 for r in _effective_runs(effective_results))
+    if mapped and _exit_ok:
+        missing_outputs = [p for paths in carryover["step_outputs"].values()
+                           for p in paths if not _carryover_readable(p, work_dir) or
+                           (root / p).resolve() != root / p]
+        if missing_outputs:
+            _exit_ok = False
+            feedback = ExecutionFeedback(ErrorCategory.INCOMPLETE_EXECUTION, True,
+                f"声明产物缺失或不可读 {missing_outputs[:10]}", "检查产物写入和 step_outputs", "")
     feedback = _apply_incomplete_execution(feedback, step_reconciliation, _exit_ok)
     # AC-S5-03 第②落点：同点快照 coding gate 的降级凭证 purpose_key（.get() 防御读，
     # 兼容旧 checkpoint 无该键；只存 purpose_key，天然无敏感值，架构 §9.3）。
@@ -5595,8 +5615,6 @@ def execution(state: GlobalState) -> dict:
     # 🔴 **顺序即优先级**：本步排在 4.7（完整度改判）之后 ⇒ "步骤没跑完"先命中并压档，
     # 不会被本步翻回高档；下游 4.8 的 `category == NONE` 前置守卫又保证它能让位
     # ⇒ 报出的始终是**真因**（没跑完）而不是果（没交出东西）。
-    # ⚠ 物证第⑤重要的是**计划外命令**清单（`_reconcile_steps` 的产出），**不是计划步骤本身**
-    #   —— 传 `plan["execution_steps"]` 会把计划步骤写出的正常产物一律判不成立。
     if numbered:
         return stages.after_run(
             state, Path(work_dir).resolve(), plan, agent_out, before,

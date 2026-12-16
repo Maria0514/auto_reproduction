@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
@@ -22,13 +23,18 @@ python extract_results.py <代码目录绝对路径> <本轮result_summary.json�
 每个可核对的原始数据文件小于 2000000 字节，必要时按组分片。保存真实实验条件和单位。
 原始例 {"runs":[{"k":5,"acc":0.98}]} 对应摘要示例（不要抄例子里的数值）：
 {"schema_version":1,"groups":[{"source":{"path":"outputs/eval.json","row":"runs[0]"},
-"context":{"k":5},"metrics":[{"name":"acc","value":0.98,"unit":"ratio","key":"acc","goal_ids":["G1"]}]}],"issues":[]}
+"context":{"k":5},"metrics":[{"name":"acc","value":0.98,"unit":"ratio","key":"acc"}]}],"issues":[]}
 path 相对代码目录。单值根对象省略 row。CSV/TSV 的 row 用从零起的 "[0]"。
 context 与原字段同名或在 source.context_keys 指定本行内相对路径。指标专有条件置于
-attributes，同样需在原始行中可核对（可用 attribute_keys）。键名自定，数值不舍入。
-每项 goal_ids 可关联多个获批编号，计划外填 []。图文放在组内 files 数组，项含 path、description、goal_ids。
-额外计算的派生值标 derived=true、formula 和 inputs（原始字段路径列表），原始输入另交指标。
-漏提填 issues 数组，项含 path、key、reason、goal_ids。确认漏跑时 reason 为 missing_experiment，
+attributes，同样需在原始行中可核对。context_keys 和 attribute_keys 同名时省略或给同名键列表，
+异名用 {"摘要键":"原始行内路径"}。条件中的 null、布尔值、数组按原始 JSON 类型和顺序保存。
+指标 value 可用有限数值或非空数值数组（含矩阵），不舍入、不截断。缺测不要填 0，写入 issues。
+按实验条件全量提取，包括维度、耗时、对照组等辅助数据和计划外结果。目标由评测阶段匹配。
+图文放在组内 files 数组，项含 path、description。
+全量导出实验产生的派生指标（含加速比、误差差值等），即使可从原始测量重算也不能省略。
+派生值标 derived=true、formula 和 inputs（同文件内完整原始字段路径列表），原始输入另交指标。
+原文件已存派生值时用其真实位置作 key。无需把论文编号、运行参数或同一测量的副本重复导出为指标。
+漏提填 issues 数组，项含 path、key、reason。确认漏跑时 reason 为 missing_experiment，
 实验命令务必打印跳过的实验组合，detail 逐字引用该行日志。不要因未达标或获批的规模调整报缺失。
 大表按组逐行写 JSONL，摘要 parts 数组逐个记录相对摘要目录的 path 和 count，最后原子写入摘要。
 修复若指定 extract，只改提取脚本。不要把提取命令混入实验步骤。"""
@@ -118,6 +124,67 @@ def _list(obj: Row, key: str) -> list[Any]:
         raise ValueError(f"{key} 必须为数组")
     return value
 
+
+def _mapping(keys: Any, values: Row) -> dict[str, str]:
+    """A list declares same-name attributes. Only an explicit map can rename them."""
+    if isinstance(keys, list):
+        if not all(isinstance(k, str) and k.strip() and k in values for k in keys):
+            raise ValueError("同名键列表只能包含已提供的条件名，异名字段请使用映射")
+        if len(set(keys)) != len(keys):
+            raise ValueError("同名键列表中有重复字段")
+        return {k: k for k in keys}
+    if not isinstance(keys, dict) or not all(text(k) and text(v) for k, v in keys.items()):
+        raise ValueError("条件字段路径必须是同名键列表或键名到原始路径的映射")
+    return keys
+
+
+def _same_json(actual: Any, expected: Any) -> bool:
+    """Compare JSON values without conflating null, strings, booleans and numbers."""
+    if isinstance(expected, list):
+        return (isinstance(actual, list) and len(actual) == len(expected)
+                and all(_same_json(a, b) for a, b in zip(actual, expected)))
+    if isinstance(expected, dict):
+        return (isinstance(actual, dict) and actual.keys() == expected.keys()
+                and all(_same_json(actual[k], v) for k, v in expected.items()))
+    if expected is None or isinstance(expected, bool):
+        return actual is expected
+    if isinstance(expected, str):
+        return isinstance(actual, str) and actual == expected
+    number = decimal(expected)
+    return number is not None and not isinstance(actual, str) and decimal(actual) == number
+
+
+def _numeric_array(value: Any) -> bool:
+    if isinstance(value, list):
+        return bool(value) and all(_numeric_array(v) for v in value)
+    return not isinstance(value, (str, bool)) and decimal(value) is not None
+
+
+def _selected_key(fields: Row, key: str) -> str:
+    """Resolve a unique JSON row selector to its indexed path, retaining native values."""
+    match = re.fullmatch(r"([^=]*)\[([^.\[\]=]+)=([^\[\]]+)\]([^=]*)", key)
+    if not match:
+        return key
+    prefix, field, wanted, rest = match.groups()
+    rows = fields.get(prefix)
+    if not isinstance(rows, list):
+        return key
+    hits = []
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict) or field not in row:
+            continue
+        value = row[field]
+        if not isinstance(value, (dict, list)) and _scalar_text(value) == wanted:
+            hits.append(i)
+    if len(hits) > 1:
+        raise ValueError(f"{key} 定位失败 (ambiguous)")
+    return f"{prefix}[{hits[0]}]{rest}" if hits else key
+
+
+def _scalar_text(value: Any) -> str:
+    return json.dumps(value) if value is None or isinstance(value, bool) else str(value)
+
+
 class EvidenceReader:
     """Collect a single immutable snapshot. Accept only sources known before export."""
 
@@ -125,14 +192,14 @@ class EvidenceReader:
                  goals: list[Row], locate: Locator):
         self.root = root.resolve()
         self.sources = sources
-        self.extra = extra
-        self.goals = {g["goal_id"] for g in goals}
+        # Keep extra and goals for existing callers. Neither scopes raw evidence.
         self.locate = locate
         self.rows: list[Row] = []
         self.issues: list[Row] = []
+        self.uncovered: list[Row] = []
         self.used: dict[str, set[str]] = {}
         self.cache: dict[str, bytes] = {}
-        self.fields: dict[str, dict[str, str]] = {}
+        self.fields: dict[str, Row] = {}
         self.files: set[str] = set()
         self.invalid: set[str] = set()
         self.by_position: dict[tuple[str, str], Row] = {}
@@ -145,8 +212,6 @@ class EvidenceReader:
         path = safe_file(self.root, rel)
         if path.relative_to(self.root).as_posix() != rel or rel not in self.sources:
             raise ValueError("无法确认本轮来源")
-        if any(rel in c.replace("\\", "/") for c in self.extra):
-            raise ValueError("计划外命令引用了该文件")
         if f"{path.stat().st_mtime_ns}:{digest(path)}" != self.sources[rel]:
             raise ValueError("提取时原始文件已改变")
         self.files.add(rel)
@@ -159,33 +224,47 @@ class EvidenceReader:
         if len(raw) >= LIMIT:
             raise ValueError("原始文件超出独立核验上限")
         self.invalid.add(rel)
-        self.fields[rel] = scalar_fields(raw, path.suffix.lower())
+        self.fields[rel] = _index_fields(raw, path.suffix.lower())
         self.invalid.remove(rel)
         self.cache[rel] = raw
         self.used[rel] = set()
         return raw
 
-    def _field(self, rel: str, row: str, name: str) -> tuple[str, str]:
+    def _field(self, rel: str, row: str, name: str) -> tuple[str, Any]:
         suffix = Path(rel).suffix.lower()
         key = _key(suffix, row, name)
         raw = self._source(rel, True)
+        if suffix == ".json" and key not in self.fields[rel]:
+            key = _selected_key(self.fields[rel], key)
+            if key not in self.fields[rel]:
+                raise ValueError(f"{key} 定位失败 (missing)")
         if key in self.fields[rel]:
             status, actual = "ok", self.fields[rel][key]
         else:
             status, actual = self.locate(raw, suffix, key)
         if status != "ok":
             raise ValueError(f"{key} 定位失败 ({status})")
-        self.used[rel].add(key)
         return key, actual
 
-    def _conditions(self, rel: str, row: str, context: Row, mapping: Row) -> None:
+    def _covered(self, rel: str, key: str, value: Any) -> None:
+        if isinstance(value, (list, dict)):
+            self.used[rel].update(k for k, v in _nodes(value, key) if not isinstance(v, (list, dict)))
+        else:
+            self.used[rel].add(key)
+
+    def _conditions(self, rel: str, row: str, context: Row, mapping: Any) -> None:
+        paths = _mapping(mapping, context)
         for field, expected in context.items():
-            _, actual = self._field(rel, row, mapping.get(field, field))
-            if isinstance(expected, (int, Decimal)) and not isinstance(expected, bool):
-                if decimal(actual) == decimal(expected):
-                    continue
-            if actual != (str(expected).lower() if isinstance(expected, bool) else str(expected)):
-                raise ValueError(f"条件 {field} 不匹配，原始值 {actual}")
+            key, actual = self._field(rel, row, paths.get(field, field))
+            if Path(rel).suffix.lower() == ".json":
+                matches = _same_json(actual, expected)
+            elif isinstance(expected, (int, Decimal)) and not isinstance(expected, bool):
+                matches = decimal(actual) == decimal(expected)
+            else:
+                matches = expected is not None and actual == _scalar_text(expected)
+            if not matches:
+                raise ValueError(f"条件 {field} 不匹配，原始值 {str(actual)[:160]}")
+            self._covered(rel, key, actual)
 
     def _add(self, record: Row) -> None:
         # Raw location identifies one observation. Different labels must never
@@ -195,7 +274,6 @@ class EvidenceReader:
         if prev and not record.get("derived") and not prev.get("derived"):
             if all(prev.get(k) == record.get(k) for k in
                    ("context", "attributes", "name", "unit", "value", "ok", "reason")):
-                prev["goal_ids"] = sorted(set(prev["goal_ids"] + record["goal_ids"]))
                 return
             prev.update(ok=False, reason="同一原始位置有冲突记录")
             record.update(ok=False, reason="同一原始位置有冲突记录")
@@ -203,7 +281,7 @@ class EvidenceReader:
         record["id"] = f"E{len(self.rows)+1}"
         self.rows.append(record)
         if not record["ok"] and not record.get("derived"):
-            self.issues.append({k: record[k] for k in ("path", "key", "reason", "goal_ids")})
+            self.issues.append({k: record[k] for k in ("path", "key", "reason")})
 
     def _group(self, group: Row) -> None:
         if not isinstance(group, dict):
@@ -222,14 +300,10 @@ class EvidenceReader:
                 rel = text(item.get("path") if is_file else source.get("path")).replace("\\", "/")
                 key = text(item.get("key"))
                 rec: Row = {"path": rel, "key": _key(Path(rel).suffix, row, key) if key else "",
-                            "context": ctx, "goal_ids": [], "ok": False, "value": None,
+                            "context": ctx, "ok": False, "value": None,
                             "name": text(item.get("description" if is_file else "name")),
                             "source_note": text(item.get("description")), "reason": ""}
                 try:
-                    refs = _list(item,"goal_ids")
-                    if "goal_ids" not in item or any(not isinstance(i,str) or i not in self.goals for i in refs):
-                        raise ValueError("目标引用缺失或未知")
-                    rec["goal_ids"] = list(dict.fromkeys(refs))
                     if not rec["name"]:
                         raise ValueError("缺少指标名或文件说明")
                     if is_file:
@@ -238,25 +312,40 @@ class EvidenceReader:
                             self._conditions(text(source.get("path")), row, ctx, source.get("context_keys",{}))
                         rec["reason"] = "仅核实文件可读，内容须另行判断"
                     else:
-                        if not key or not text(item.get("unit")) or decimal(item.get("value")) is None:
-                            raise ValueError("缺少字段、单位或有限数值")
+                        value = item.get("value")
+                        is_array = isinstance(value, list)
+                        valid = _numeric_array(value) if is_array else decimal(value) is not None
+                        if not key or not text(item.get("unit")) or not valid:
+                            raise ValueError("缺少字段、单位、有限数值或非空数值数组")
                         if not isinstance(item.get("attributes",{}),dict):
                             raise ValueError("指标属性必须为对象")
-                        rec.update(value=str(item["value"]), unit=item["unit"],
+                        rec.update(value=value if is_array else str(value), unit=item["unit"],
                                    attributes=item.get("attributes",{}))
                         if item.get("derived") is True:
                             rec.update(derived=True, inputs=_list(item,"inputs"), formula=text(item.get("formula")),
                                        reason="派生值仅展示，评级须引用原始输入")
-                            self._add(rec)
-                            continue
-                        rec["key"], rec["actual"] = self._field(rel,row,key)
-                        if decimal(rec["actual"]) != decimal(rec["value"]):
-                            raise ValueError(f"摘要值 {rec['value']} 与原始值 {rec['actual']} 不符")
+                            # A computed-only value has no source cell. Stored comparisons
+                            # must still match the file before counting towards coverage.
+                            self._source(rel, True)
+                            stored_key = _selected_key(self.fields[rel], rec["key"])
+                            if stored_key not in self.fields[rel]:
+                                self._add(rec)
+                                continue
+                        rec["key"], actual = self._field(rel, row, key)
+                        rec["actual"] = actual if isinstance(actual, list) else _scalar_text(actual)
+                        if is_array:
+                            if not _same_json(actual, value):
+                                raise ValueError(f"数组 {key} 的长度、顺序、形状或元素值不符")
+                        elif decimal(actual) != decimal(value):
+                            raise ValueError(f"摘要值 {value} 与原始值 {str(actual)[:160]} 不符")
+                        self._covered(rel, rec["key"], actual)
                         self._conditions(rel,row,ctx,source.get("context_keys",{}))
                         self._conditions(rel,row,rec["attributes"],item.get("attribute_keys",{}))
-                    rec["ok"] = True
+                    rec["ok"] = not rec.get("derived")
                 except (OSError, ValueError, TypeError, AttributeError, RecursionError) as exc:
                     rec["reason"] = str(exc)
+                    if rec.get("derived"):
+                        self.issues.append({k: rec[k] for k in ("path", "key", "reason")})
                 self._add(rec)
 
     def read(self, manifest: Path, goals: list[Row], baselines: Mapping[str, Any]) -> None:
@@ -272,34 +361,37 @@ class EvidenceReader:
                     isinstance(k,str) and self.by_position.get((row["path"],k),{}).get("ok") for k in inputs
                 ):
                     self.issues.append({"path":row["path"],"key":row["key"],"reason":"派生输入未核实"})
-        for rel in self.sources:
+        for rel in sorted(self.sources):
             if not rel.startswith("outputs/") and rel not in self.used:
                 continue
-            if rel not in self.files:
-                self.issues.append({"path":rel,"reason":"原始产物未收录"})
-            elif rel in self.used:
+            listed = rel in self.files
+            if rel not in self.used and Path(rel).suffix.lower() in {".json", ".csv", ".tsv"}:
                 try:
-                    keys = {k for k,v in self.fields[rel].items() if decimal(v) is not None}
-                    used = self.used[rel]
-                    # Named selectors cannot be compared directly to positional paths.
-                    if any("=" in key for key in used):
-                        self.issues.append({"path":rel,"reason":"选择条件无法独立枚举覆盖范围","warning":True})
-                        continue
-                    used = used | {k[:-3] for k in used if k.endswith("[0]")}
-                    missing = sorted(keys-used)
-                    if missing:
-                        self.issues.append({"path":rel,"reason":"未覆盖数值字段",
-                                            "key":missing[:20],"count":len(missing)})
-                except (ValueError, csv.Error, RecursionError) as exc:
+                    self._source(rel, True)
+                except (OSError, ValueError, csv.Error, RecursionError) as exc:
                     self.issues.append({"path":rel,"reason":str(exc)})
-        refs: dict[str, list[str]] = {}
-        for goal in goals:
-            for key in goal["paper_expectation"]["baseline_keys"]:
-                refs.setdefault(key,[]).append(goal["goal_id"])
-        for name, ids in refs.items():
+                    continue
+            keys = {k for k,v in self.fields.get(rel, {}).items() if decimal(v) is not None}
+            if not keys:
+                if not listed:
+                    self.issues.append({"path":rel,"reason":"原始产物未收录"})
+                continue
+            used = self.used[rel]
+            # Unresolved named selectors cannot be compared to positional paths.
+            if any("=" in key and key not in self.fields[rel] for key in used):
+                self.issues.append({"path":rel,"reason":"选择条件无法独立枚举覆盖范围","warning":True})
+                continue
+            used = used | {k[:-3] for k in used if k.endswith("[0]")}
+            for key in sorted(keys-used):
+                self.uncovered.append({"id":f"U{len(self.uncovered)+1}", "path":rel,
+                                       "key":key, "value":self.fields[rel][key]})
+        baseline_keys = dict.fromkeys(
+            key for goal in goals for key in goal["paper_expectation"]["baseline_keys"]
+        )
+        for name in baseline_keys:
             value = baseline_value(baselines,name)
             ok = decimal(value) is not None
-            self.rows.append({"id":f"E{len(self.rows)+1}", "metric":name,"goal_ids":ids,
+            self.rows.append({"id":f"E{len(self.rows)+1}", "metric":name,
                               "value":str(value) if ok else None,"ok":ok,
                               "reason":"" if ok else "论文指标缺失、重名或非数值"})
 
@@ -315,7 +407,7 @@ def groups(manifest: Path, issues: list[Row]) -> Iterator[Row]:
     for item in _list(data, "issues"):
         if not isinstance(item, dict):
             raise ValueError("issues 条目无效")
-        issues.append({k: item[k] for k in ("path", "key", "reason", "goal_ids", "context", "detail")
+        issues.append({k: item[k] for k in ("path", "key", "reason", "context", "detail")
                        if k in item})
     yield from _list(data, "groups")
     seen = {manifest.resolve()}
@@ -339,6 +431,8 @@ def groups(manifest: Path, issues: list[Row]) -> Iterator[Row]:
 
 
 def decimal(value: Any) -> Decimal | None:
+    if isinstance(value, (dict, list, bool)) or value is None:
+        return None
     try:
         number = Decimal(str(value))
     except (ValueError, InvalidOperation):
@@ -352,22 +446,21 @@ def _key(suffix: str, row: str, field: str) -> str:
     return field + row if suffix in (".csv", ".tsv") else row + "." + field
 
 
-def _leaves(value: Any, path: str = "") -> Iterator[tuple[str,str]]:
+def _nodes(value: Any, path: str = "") -> Iterator[tuple[str, Any]]:
+    yield path, value
     if isinstance(value, list):
         for i, child in enumerate(value):
-            yield from _leaves(child, f"{path}[{i}]")
+            yield from _nodes(child, f"{path}[{i}]")
     elif isinstance(value, dict):
         for k, child in value.items():
-            yield from _leaves(child, f"{path}.{k}" if path else k)
-    else:
-        yield path, json.dumps(value) if isinstance(value, bool) or value is None else str(value)
+            yield from _nodes(child, f"{path}.{k}" if path else k)
 
 
-def scalar_fields(raw: bytes, suffix: str) -> dict[str,str]:
-    """Parse each source once. Selector expressions still use the legacy locator."""
+def _index_fields(raw: bytes, suffix: str) -> Row:
+    """Keep JSON types and references to arrays as well as their indexed elements."""
     if suffix == ".json":
-        fields: dict[str,str] = {}
-        for key, value in _leaves(json.loads(raw, parse_float=Decimal, object_pairs_hook=_unique)):
+        fields: Row = {}
+        for key, value in _nodes(json.loads(raw, parse_float=Decimal, object_pairs_hook=_unique)):
             if key in fields:
                 raise ValueError(f"字段位置有歧义 {key}")
             fields[key] = value

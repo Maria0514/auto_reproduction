@@ -39,7 +39,6 @@ _EV_REASON_VALUE_NOT_IN_FILE = execution_module._EV_REASON_VALUE_NOT_IN_FILE
 _EV_REASON_NOT_FOUND = execution_module._EV_REASON_NOT_FOUND
 _EV_REASON_UNREADABLE = execution_module._EV_REASON_UNREADABLE
 _EV_REASON_OUT_OF_SCOPE = execution_module._EV_REASON_OUT_OF_SCOPE
-_EV_REASON_IN_EXTRA_COMMAND = execution_module._EV_REASON_IN_EXTRA_COMMAND
 _EV_REASON_READ_ERROR = execution_module._EV_REASON_READ_ERROR
 
 _SUMMARY_TEXT = """{
@@ -355,14 +354,13 @@ def test_cp_7_4_7_gate_sits_after_prior_reasons(work: Path) -> None:
     # ③ 越界 ⇒ OUT_OF_SCOPE。
     ok, reason = _verify({"path": "../outside.json", "value": packed}, work)
     assert ok is False and reason == _EV_REASON_OUT_OF_SCOPE
-    # ④ 计划外命令 ⇒ IN_EXTRA_COMMAND。
+    # ④ 命令提及路径不改变形态检查结果。
     ok, reason = _verify(
         {"path": "summary.json", "key": "A", "value": packed},
         work,
         ["python train.py --out summary.json"],
     )
-    assert ok is False and reason == _EV_REASON_IN_EXTRA_COMMAND
-    # ⑤ 上述都看完，才轮到形态门槛 ⇒ 这一刻才是 VALUE_NOT_A_NUMBER。
+    assert ok is False and reason == _EV_REASON_VALUE_NOT_A_NUMBER
     ok, reason = _verify({"path": "summary.json", "key": "A", "value": packed}, work)
     assert ok is False and reason == _EV_REASON_VALUE_NOT_A_NUMBER
 
@@ -450,7 +448,14 @@ def test_cp_7_4_8_each_reason_has_a_trigger(work: Path) -> None:
 
 
 # ===========================================================================
-# T-S8-7-4 / CP-7.4-9：签名不变 + 函数体不拆 + 七重不变 + 静态审查射程
+def test_extra_command_path_does_not_veto_legacy_evidence(work: Path) -> None:
+    extra = ["python -c \"import os; print(os.path.getmtime('summary.json'))\""]
+    item = {"path": "summary.json", "key": "A", "value": "0.945"}
+    assert _verify(item, work, extra) == (True, "")
+    assert not _verify({**item, "value": "0.123"}, work, extra)[0]
+
+
+# T-S8-7-4 / CP-7.4-9：签名不变 + 函数体不拆 + 静态审查射程
 # ===========================================================================
 def _tree_of(func: Any) -> ast.Module:
     return ast.parse(textwrap.dedent(inspect.getsource(func)))
@@ -493,15 +498,14 @@ def test_cp_7_4_9_signature_body_and_static_scan_surface() -> None:
         "extra_commands",
         "baseline_results",
     ]
-    assert "形态门槛不是第八重" in (_verify_evidence.__doc__ or "")
+    assert "形态门槛不单独计数" in (_verify_evidence.__doc__ or "")
     source = inspect.getsource(_verify_evidence)
-    # 七重仍可数：七个既有 reason 常量都在同一个函数体里。
+    # 四项产物检查和两项论文原值检查仍在同一个函数体里。
     for reason_name in (
         "_EV_REASON_NOT_FOUND",
         "_EV_REASON_UNREADABLE",
         "_EV_REASON_VALUE_NOT_IN_FILE",
         "_EV_REASON_OUT_OF_SCOPE",
-        "_EV_REASON_IN_EXTRA_COMMAND",
         "_EV_REASON_METRIC_MISSING",
         "_EV_REASON_VALUE_MISMATCH",
     ):

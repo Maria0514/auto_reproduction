@@ -404,6 +404,7 @@ class DispatchScriptLLM(BaseChatModel):
                     "call_w_fix")
             return self._final({
                 "files_written": ["train.py"], "entry_script": "train.py",
+                "step_outputs": [{"step_index": 0, "outputs": []}],
                 "summary": "修复回合：针对 import 错误最小修改", "notes": None,
             })
 
@@ -423,6 +424,7 @@ class DispatchScriptLLM(BaseChatModel):
         note = str(last_tool[-1].content) if last_tool else ""
         return self._final({
             "files_written": ["train.py"], "entry_script": "train.py",
+            "step_outputs": [{"step_index": 0, "outputs": []}],
             "summary": f"生成 train.py（补充信息: {note[:60]}）", "notes": None,
         })
 
@@ -485,6 +487,8 @@ class DispatchScriptLLM(BaseChatModel):
             ai = self._planning_step(messages)
         elif "资深机器学习复现工程师" in sys_text:
             ai = self._coding_step(messages)
+        elif "step_actions" in sys_text:
+            ai = self._final({"step_actions":[{"step_index":0,"action":"run","reason":"训练失败后已修复"}]})
         elif "复现执行工程师" in sys_text:
             ai = self._execution_step(messages)
         else:  # pragma: no cover - 脚本分发防御
@@ -497,6 +501,7 @@ def _wire_llms(monkeypatch, llm: DispatchScriptLLM, runner: CountingRunner) -> N
     双落点 create_llm；execution 模块 run_in_venv / collect_artifacts / 档 3 抽取。"""
     monkeypatch.setattr(react_base, "create_llm", lambda cfg: llm)
     monkeypatch.setattr(execution_module, "create_llm", lambda cfg: llm)
+    monkeypatch.setattr("core.nodes.resumption.create_llm", lambda cfg: llm)
     monkeypatch.setattr(execution_module, "run_in_venv", runner)
     monkeypatch.setattr(execution_module, "collect_artifacts", lambda *a, **k: [])
     # ⟦T-S8-2-12 删除留痕⟧ 原 `setattr(execution_module, "_llm_extract_metrics", ...)`

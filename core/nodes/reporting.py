@@ -1058,7 +1058,7 @@ def _render_assessment(conclusion: Dict[str, Any]) -> List[str]:
     if run.get("assessment_issues"):
         lines.extend(["### 核验范围与缺项", ""])
         for issue in run["assessment_issues"]:
-            lines.append("- " + " · ".join(fmt(issue[k]) for k in ("goal_ids", "path", "key", "reason", "detail")
+            lines.append("- " + " · ".join(fmt(issue[k]) for k in ("path", "key", "reason", "detail")
                                            if issue.get(k)))
         lines.append("")
     return lines

@@ -105,6 +105,13 @@ CODING_OUTPUT_SCHEMA: Dict[str, Any] = {
     "description": "coding 节点输出契约：复现代码生成 / 修复结果摘要。",
     "type": "object",
     "properties": {
+        "step_outputs": {
+            "type": "array",
+            "description": "按原始零基步骤下标完整列出实验产物，纯屏幕输出填空数组。",
+            "items": {"type": "object", "properties": {
+                "step_index": {"type": "integer"}, "outputs": {"type":"array","items":{"type":"string"}}
+            }, "required":["step_index","outputs"]},
+        },
         "files_written": {
             "type": "array",
             "items": {"type": "string"},
@@ -481,6 +488,14 @@ def _build_coding_context(state: GlobalState) -> Dict[str, Any]:
 
     if structured(plan) or (state.get("_assessment") or {}).get("version") == 1:
         payload["result_export"] = EXPORT_CONTRACT
+        payload["step_outputs_contract"] = (
+            '在 <result> 中另交完整 step_outputs，例如 [{"step_index":0,"outputs":["outputs/data.csv"]}]。'
+            '每个有命令的 execution_steps 条目恰好一次，按原数组从 0 起编号。只列该步生成的真实文件，'
+            '用代码目录内的相对路径，纯屏幕输出填 []。修复后仍交完整映射。自检放在 .s8/ 内，'
+            '不要在修复或自检时运行正式实验。仅修 extract 时不改原映射、实验代码、输入或原始产物。'
+        )
+        if "step_outputs" in state:
+            payload["previous_step_outputs"] = state["step_outputs"]
         repair = (state.get("_assessment") or {}).get("repair")
         if repair:
             payload["required_repair"] = repair
@@ -537,7 +552,7 @@ def _get_coding_tools(state: GlobalState) -> List[Any]:
           轮次副作用恰为 1，单独一轮纪律已写入 system prompt 稳定前缀）。
     """
     code_dir = _resolve_code_output_dir(state)   # 与 build_context / map_result 幂等同值
-    return [
+    tools = [
         make_write_code_file_tool(base_dir=code_dir),
         make_read_code_file_tool(),
         make_list_dir_tool(),
@@ -549,6 +564,10 @@ def _get_coding_tools(state: GlobalState) -> List[Any]:
         ),
         make_request_user_input_tool(state.get("credential_degradations") or {}),
     ]
+    if "step_outputs" in state and (state.get("_assessment") or {}).get("identity"):
+        # The repair decision must precede all experiment commands.
+        return [tool for tool in tools if tool.name != "run_command"]
+    return tools
 
 
 # ---------------------------------------------------------------------------
@@ -736,10 +755,18 @@ def _map_coding_result(
     #   json.loads 解析 + code_dir 落点校验 + 失败 ToolMessage 过滤；BUG-S1-02 规避）；
     #   拿不到 → []（R-S7-8 退化）。
     last_files_written: List[str] = _collect_written_files(react_messages, code_dir)
+    submission: Dict[str, Any] = {}
+    packet = state.get("_assessment") or {}
+    if structured(state.get("reproduction_plan") or {}) or packet.get("version") == 1:
+        if packet.get("repair", {}).get("kind") != "extract":
+            declared = result.get("step_outputs") if isinstance(result, dict) else None
+            # Missing or invalid submissions must not inherit the previous successful mapping.
+            submission["step_outputs"] = declared if isinstance(declared, list) else []
 
     # ReAct 失败判定：result 空 / 无 success 写文件记录 → degraded，不死循环。
-    if not result or not isinstance(result, dict) or not _has_written_any_file(
-        react_messages, code_dir
+    mapping_only = packet.get("repair", {}).get("kind") == "mapping"
+    if not result or not isinstance(result, dict) or (
+        not mapping_only and not _has_written_any_file(react_messages, code_dir)
     ):
         if NODE_NAME not in degraded_nodes:
             degraded_nodes.append(NODE_NAME)
@@ -754,6 +781,7 @@ def _map_coding_result(
         logger.warning("[%s] 未产出代码文件，标记 degraded", NODE_NAME)
 
     return {
+        **submission,
         "code_output_dir": code_dir,
         "current_step": NODE_NAME,
         "simulation_notice": simulation_notice,

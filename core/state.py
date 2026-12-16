@@ -298,6 +298,7 @@ class GlobalState(TypedDict):
     # 下划线前缀标识"内部字段，UI 不直接展示原始字段名"（沿用 sp2 _planning_revise_count 范式）。
     # 二者均为单值，last-write-wins 正确，**不加 reducer**（must-fix-1：绝不给任何 List 字段加 reducer）。
     _assessment: NotRequired[Dict[str, Any]]  # Internal run/checkpoint, never model supplied.
+    step_outputs: NotRequired[List[Dict[str, Any]]]  # Current coding submission, distinct from last run.
     _dev_loop_route: Optional[str]
     _dev_loop_llm_calls: int                    # 修复循环子预算累计（coding/execution 在修复回合内 read-modify-write 累加；默认 0）
     # Sprint 4 语义收窄（dev-plan sp4 §7.3 / 架构 sp4 §4.2 落点 B，A2 顺带备注）：

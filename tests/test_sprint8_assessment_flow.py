@@ -1,5 +1,6 @@
 """Offline protocol tests that cross the execution checkpoint boundaries."""
 import json
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -54,8 +55,7 @@ def flow(tmp_path,monkeypatch):
         file.parent.mkdir(parents=True)
         file.write_text(json.dumps({"schema_version":1,"issues":[],"groups":[
             {"context":{},"source":{"path":"outputs/r.json"},
-             "metrics":[{"key":"score","name":"score","unit":"ratio","value":0.8,
-                         "goal_ids":["G1","G2"]}]}]}))
+             "metrics":[{"key":"score","name":"score","unit":"ratio","value":0.8}]}]}))
         return file
     runner,exporter,judge=Mock(side_effect=experiment),Mock(side_effect=export),Mock()
     monkeypatch.setattr(ex,"_run_execution_agent",runner)
@@ -66,6 +66,25 @@ def flow(tmp_path,monkeypatch):
         state.update(ex.execution(state))
         return _route_after_execution(state)
     return state,step,runner,exporter,judge
+
+
+def test_shared_evidence_on_legacy_checkpoint(flow):
+    s, step, runner, exporter, judge = flow
+    assert step() == "execution"
+    packet = s["_assessment"]
+    index = Path(s["code_output_dir"]) / packet["index"]
+    row = json.loads(index.read_text(encoding="utf-8"))
+    assert "goal_ids" not in row
+    index.write_text(json.dumps(dict(row, goal_ids=["G1"])) + "\n", encoding="utf-8")
+    packet["digest"] = rs.digest(index)
+    judge.return_value = response(verdict("G1"), verdict("G2"))
+    assert step() == "reporting"
+    assert judge.call_args.args[3] == [row]
+    assert rs.digest(index) == packet["digest"]
+    checks = s["execution_result"]["conclusion"]["goal_checks"]
+    assert [(c["goal_id"], c["plan_check"]["verdict"]) for c in checks] == [
+        ("G1", "达标"), ("G2", "达标")]
+    assert runner.call_count == exporter.call_count == 1
 
 
 def test_checkpoint_roundtrip_and_mismatch(flow):
@@ -105,6 +124,44 @@ def test_plan_only_report(flow,plan,paper,level):
         assert ev.MISMATCH in md and "含失败环节" not in md
 
 
+def test_single_experiment_survives_probe_two_export_fixes_and_reassessment(flow,monkeypatch):
+    s,step,runner,exporter,judge = flow
+    root = Path(s["code_output_dir"])
+    s["reproduction_plan"]["execution_steps"][0]["expected_output"] = "outputs/r.json 可由 json.load 解析"
+    s["step_outputs"] = [{"step_index":0,"outputs":["outputs/r.json"]}]
+    (root/"run.py").write_text("pass")
+    original = runner.side_effect
+    def probed(*args):
+        agent = original(*args)
+        probe = ["python","-c","import sklearn; print(sklearn.__version__)"]
+        install = ["python","-m","pip","install","scikit-learn"]
+        agent.run_results[:0] = [
+            SandboxRunResult(1,"","ModuleNotFoundError: No module named 'sklearn'",0,False,False,probe),
+            SandboxRunResult(0,"","",0,False,False,install)]
+        agent.step_ledger[:0] = [(-1,probe,1),(-1,install,0)]
+        return agent
+    runner.side_effect = probed
+    recheck = Mock(return_value=SandboxRunResult(0,"","",0,False,False,["python","-I","-c","import sklearn"]))
+    monkeypatch.setattr(rs,"run_in_venv",recheck)
+    valid = exporter.side_effect
+    exporter.side_effect = ValueError("修复提取")
+    assert step()=="coding" and s["_assessment"]["repair"]["kind"]=="extract"
+    assert "ModuleNotFoundError" in s["execution_result"]["logs"]
+    assert recheck.call_args.args[1] == ["python","-I","-c","import sklearn"]
+    (root/"outputs/extracted").mkdir()
+    (root/"outputs/extracted/intermediate.json").write_text('{"copy":0.8}')
+    assert step()=="coding"
+    (root/"_selftest_extract.py").write_text("pass")
+    exporter.side_effect = valid
+    judge.side_effect = [response(verdict("G1")),response(verdict("G2"))]
+    assert step()=="execution" and step()=="execution" and step()=="reporting"
+    assert runner.call_count==1 and exporter.call_count==3 and judge.call_count==2
+    ledger = s["execution_result"]["conclusion"]["run_ledger"]
+    assert ledger["steps"][0]["declared_outputs"] == ["outputs/r.json"]
+    assert ledger["recovered_probes"] == [0]
+    assert s["execution_result"]["conclusion"]["level"] == "复现成功"
+
+
 def test_repair_export_only(flow):
     s,step,runner,exporter,judge=flow
     valid=exporter.side_effect
@@ -116,6 +173,99 @@ def test_repair_export_only(flow):
     assert exporter.call_count==2 and runner.call_count==1
     judge.return_value=response(verdict("G1"),verdict("G2"))
     assert step()=="reporting"
+
+
+def _extra_output(flow, **values):
+    s, _, runner, _, _ = flow
+    experiment = runner.side_effect
+    def run(*args):
+        agent = experiment(*args)
+        raw = Path(s["code_output_dir"]) / "outputs/r.json"
+        raw.write_text(json.dumps({"score":0.8, **values}))
+        return agent
+    runner.side_effect = run
+
+
+def _reviewed(*groups, plan="达标"):
+    result, calls = response(verdict("G1",plan), verdict("G2",plan))
+    result["coverage_review"] = [{"field_ids":ids,"status":status,"reason":why}
+                                 for ids,status,why in groups]
+    return result,calls
+
+
+def test_metadata_duplicate_or_unclear_never_return_to_coding(flow):
+    s, step, runner, exporter, judge = flow
+    _extra_output(flow, arxiv_id="1301.3342", score_copy=0.8, unknown=22)
+    judge.return_value = _reviewed((["U1"],"元数据","论文编号"),
+                                   (["U2"],"重复","与 score 同一测量"),
+                                   (["U3"],"无法确认","无说明"))
+    assert step() == "execution" and step() == "reporting"
+    assert [f["key"] for f in judge.call_args.kwargs["uncovered"]] == ["arxiv_id","score_copy","unknown"]
+    run = s["execution_result"]["conclusion"]["run_ledger"]
+    assert len(run["coverage_review"]) == 3
+    assert [i["key"] for i in run["assessment_issues"]] == [["unknown"]]
+    assert runner.call_count == exporter.call_count == 1 and not s.get("fix_loop_count")
+
+
+def test_only_confirmed_omission_repairs_export_and_replaces_prior_verdict(flow):
+    s, step, runner, exporter, judge = flow
+    _extra_output(flow, arxiv_id="1301.3342", double=1.6)
+    judge.return_value = _reviewed((["U1"],"元数据","论文编号"),
+                                   (["U2"],"漏提","已保存派生指标"), plan="未达标")
+    assert step() == "execution" and step() == "coding"
+    repair = s["_assessment"]["repair"]
+    assert repair["kind"] == "extract"
+    assert repair["fields"] == [{"path":"outputs/r.json","key":["double"],
+                                  "reason":"确认漏提实验结果","detail":"已保存派生指标"}]
+    original = exporter.side_effect
+    def fixed(*args):
+        path = original(*args)
+        data = json.loads(path.read_text())
+        data["groups"][0]["metrics"].append({"key":"double","value":1.6,"unit":"ratio",
+            "name":"double","derived":True,"formula":"score*2","inputs":["score"]})
+        path.write_text(json.dumps(data))
+        return path
+    exporter.side_effect = fixed
+    judge.return_value = _reviewed((["U1"],"元数据","论文编号"))
+    assert step() == "execution" and not s["_assessment"]["checks"]
+    assert step() == "reporting"
+    assert [f["key"] for f in judge.call_args.kwargs["uncovered"]] == ["arxiv_id"]
+    assert s["execution_result"]["conclusion"]["level"] == "复现成功"
+    assert runner.call_count == 1 and exporter.call_count == judge.call_count == 2
+
+
+def test_unknown_conflicting_and_missing_field_reviews_only_request_reassessment(flow):
+    s, step, runner, exporter, judge = flow
+    _extra_output(flow, a=1,b=2,c=3)
+    judge.return_value = _reviewed((["U1","U999"],"漏提","指标"),(["U1","U2"],"元数据","配置"),
+                                   (["U3"],"漏提",""))
+    assert step() == "execution" and step() == "execution"
+    assert s["_dev_loop_route"] == "retry_assessment"
+    judge.return_value = _reviewed((["U1","U3"],"元数据","参数"),plan="未达标")
+    assert step() == "reporting"
+    assert [r["id"] for r in judge.call_args.kwargs["uncovered"]] == ["U1","U3"]
+    assert s["execution_result"]["conclusion"]["level"] == "复现成功"
+    assert runner.call_count == exporter.call_count == 1
+
+
+def test_coverage_snapshot_tampering_never_reaches_judge(flow):
+    s, step, _, _, judge = flow
+    _extra_output(flow, a=1)
+    assert step() == "execution"
+    path = Path(s["code_output_dir"]) / s["_assessment"]["coverage"]["index"]
+    path.write_text("{}")
+    assert step() == "reporting" and not judge.called
+    assert "指纹不一致" in str(s["execution_result"]["conclusion"]["run_ledger"]["assessment_issues"])
+
+
+def test_coverage_budget_exhaustion_reports_pending_without_repair(flow):
+    s, step, _, _, judge = flow
+    _extra_output(flow, a=1)
+    s["fix_loop_count"] = ex.MAX_FIX_LOOP_COUNT
+    judge.return_value = response(verdict("G1"), verdict("G2"))
+    assert step() == "execution" and step() == "reporting"
+    issues = s["execution_result"]["conclusion"]["run_ledger"]["assessment_issues"]
+    assert any("1 个原始数值字段未完成核对" in i["reason"] for i in issues)
 
 
 def test_exhaustion_and_missing(flow):
@@ -144,20 +294,12 @@ def test_tamper_does_not_reexecute(flow,tmp_path):
     (5,0,1,"部分复现"),(0,0,0,"复现成功"),
 ])
 def test_full_denominator_and_ui(flow,monkeypatch,count,failed,missing,level):
-    s,step,_,exporter,judge=flow
+    s,step,_,_,judge=flow
     s["_assessment"]={"version":1}
     s["fix_loop_count"]=ex.MAX_FIX_LOOP_COUNT
     plan=s["reproduction_plan"]
     goals=normalize_goals(plan["expected_results"][:1]*count)
     plan["expected_results"]=goals
-    original=exporter.side_effect
-    def connect(*args):
-        file=original(*args)
-        manifest=json.loads(file.read_text())
-        manifest["groups"][0]["metrics"][0]["goal_ids"]=[g["goal_id"] for g in goals]
-        file.write_text(json.dumps(manifest))
-        return file
-    exporter.side_effect=connect
     judge.return_value=response(*(verdict(g["goal_id"],"未达标" if i<failed else "达标")
                                   for i,g in enumerate(goals[:count-missing])))
     assert step()=="execution" and step()=="reporting"
@@ -191,7 +333,7 @@ def test_skipped_experiment(flow):
     def skipped(*args):
         file=original(*args)
         manifest=json.loads(file.read_text())
-        manifest["issues"]=[{"reason":"missing_experiment","goal_ids":["G1"],"detail":"skipped coil20"}]
+        manifest["issues"]=[{"reason":"missing_experiment","detail":"skipped coil20"}]
         file.write_text(json.dumps(manifest))
         return file
     exporter.side_effect=skipped
@@ -239,16 +381,38 @@ def test_readonly_react_without_network(monkeypatch):
     llm.bind_tools.return_value=llm
     answer=response(verdict("G1"))[0]
     llm.invoke.side_effect=[
-        AIMessage(content="",tool_calls=[{"id":"read","name":"read_evidence","args":{"goal_id":"G1"}}]),
+        AIMessage(content="",tool_calls=[{"id":"read","name":"read_evidence","args":{"evidence_id":"E1"}}]),
         AIMessage(content="<result>"+json.dumps(answer)+"</result>"),
     ]
     monkeypatch.setattr(ev,"create_llm",lambda cfg:llm)
     monkeypatch.setattr(ev,"resolve_llm_config",lambda *args:{})
     data={"checks":{},"issues":[],"reconciliation":{}}
     out,calls=ev.assess({"llm_config_set":{},"reproduction_plan":{}},[{"goal_id":"G1"}],
-                        data,[{"id":"E1","goal_ids":["G1"]}],5)
+                        data,[{"id":"E1"}],5)
     assert out==answer and calls==2, data["issues"]
     assert [t.name for t in llm.bind_tools.call_args.args[0]]==["read_evidence"]
+    reader, = llm.bind_tools.call_args.args[0]
+    assert set(reader.args) == {"offset", "evidence_id", "conditions"}
+    assert json.loads(reader.invoke({"evidence_id":"E1"}))["records"] == [{"id":"E1"}]
+
+
+def test_readonly_review_only_accepts_visible_fields(monkeypatch):
+    from langchain_core.messages import AIMessage
+    llm = Mock()
+    llm.bind_tools.return_value = llm
+    answer = _reviewed((["U1","U61","U121"],"漏提","未导出"))[0]
+    llm.invoke.side_effect = [
+        AIMessage(content="",tool_calls=[{"id":"page","name":"read_uncovered","args":{"offset":60}}]),
+        AIMessage(content="<result>"+json.dumps(answer)+"</result>"),
+    ]
+    monkeypatch.setattr(ev,"create_llm",lambda cfg:llm)
+    monkeypatch.setattr(ev,"resolve_llm_config",lambda *args:{})
+    fields = [{"id":f"U{i}","path":"outputs/a.json","key":str(i),"value":i} for i in range(1,122)]
+    data = {"checks":{},"issues":[],"reconciliation":{}}
+    out,calls = ev.assess({"llm_config_set":{},"reproduction_plan":{}}, [],data,[],5,uncovered=fields)
+    assert calls == 2 and not data["issues"]
+    assert ev.review_fields(fields,out)[0]["field_ids"] == ["U1","U61"]
+    assert [t.name for t in llm.bind_tools.call_args.args[0]] == ["read_evidence","read_uncovered"]
 
 
 def test_legacy_missing_and_explicit_empty():
@@ -298,8 +462,8 @@ def test_failure_is_still_repairable(flow):
 def test_independent_verification():
     goal=normalize_goals([{"description":"G","paper_expectation":{"claim":"value","baseline_keys":["acc"]},
                            "evaluation_criteria":{"comparison":"method","acceptance":"trend"}}])[0]
-    rows=[{"id":"E1","goal_ids":["G1"],"path":"a","value":"0.2","ok":True},
-          {"id":"E2","goal_ids":["G1"],"metric":"acc","value":None,"ok":False}]
+    rows=[{"id":"E1","path":"a","value":"0.2","ok":True},
+          {"id":"E2","metric":"acc","value":None,"ok":False}]
     packet={"checks":{},"issues":[]}
     check=verdict("G1",paper="印证上了")
     check["paper_check"]["evidence_ids"].append("E2")
@@ -311,3 +475,10 @@ def test_independent_verification():
     ev.merge([goal],packet,rows,response(check)[0])
     assert packet["checks"]["G1"]["plan_check"]["verdict"]=="无法核实"
     assert ev.page(rows,evidence_id="E2")["records"]==rows[1:]
+    records = {r["id"]:r for r in rows}
+    rows[1].update(ok=True, value="0.2", metric="other")
+    assert ev.verified(check["paper_check"], goal, records, ev.PAPER)["verdict"] == "无法核实"
+    rows[1]["metric"] = "acc"
+    assert ev.verified(check["paper_check"], goal, records, ev.PAPER)["verdict"] == "印证上了"
+    check["plan_check"]["evidence_ids"] = ["E1", "E999"]
+    assert ev.verified(check["plan_check"], goal, records, ev.PLAN)["verdict"] == "无法核实"
