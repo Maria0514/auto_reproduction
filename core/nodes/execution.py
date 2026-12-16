@@ -95,6 +95,8 @@ from core.nodes.coding import _FIX_NOTE_MAX_CHARS
 from core.react_base import _repair_truncated_json_prefix, create_react_subgraph
 from core.secrets_store import build_credential_env, load_all_secrets, mask_value
 from core import shell_tokens
+from core.goal_plan import structured
+from core.result_summary import inventory
 from core.honesty_audit import audit_code_dir
 from core.state import (
     ExecutionResult,
@@ -1977,6 +1979,8 @@ def _run_execution_agent(
         _prev_ledger = (
             _prev_conclusion.get("run_ledger") if isinstance(_prev_conclusion, dict) else None
         )
+        if (state.get("_assessment") or {}).get("repair", {}).get("kind") == "experiment":
+            _prev_ledger = None
         _plan_steps = plan.get("execution_steps") if isinstance(plan, dict) else None
         carryover: Dict[str, Any] = _precheck_carryover(
             _plan_steps,
@@ -2037,6 +2041,14 @@ def _run_execution_agent(
             )
             _code_audit = None
         context = _build_execution_agent_context(state, work_dir, plan, _code_audit)
+        numbered = structured(plan) or (state.get("_assessment") or {}).get("version") == 1
+        if numbered:
+            system_prompt = system_prompt.partition("四档口径（")[0] + (
+                "本阶段只执行实验，不调用 extract_results.py，不评级。原始产物必须保留。"
+                "收尾在 <result>...</result> 内输出 JSON，包含 "
+                + "、".join(EXECUTION_OUTPUT_SCHEMA["required"]) + "。"
+                "摘要如实说明跳过的数据集、实验组及原因。主程序将另行提取并评测。"
+            )
         # S8-13（T-S8-6-4）：准入白名单并进 HumanMessage 动态段（见 `_inject_carryover_context`
         # 的说明——为什么不改上面那个函数的签名）。空名单 ⇒ 逐字节零扰动。
         context = _inject_carryover_context(context, carryover)
@@ -2067,7 +2079,12 @@ def _run_execution_agent(
             system_prompt=system_prompt,
             tools=tools,
             max_rounds=effective_max_rounds,
-            result_schema=EXECUTION_OUTPUT_SCHEMA,
+            result_schema=(
+                {"type": "object", "required": EXECUTION_OUTPUT_SCHEMA["required"],
+                 "properties": {key: EXECUTION_OUTPUT_SCHEMA["properties"][key]
+                                for key in EXECUTION_OUTPUT_SCHEMA["required"]}}
+                if numbered else EXECUTION_OUTPUT_SCHEMA
+            ),
         )
         # 装配项 3：ReActState 初始化。
         initial: Dict[str, Any] = {
@@ -4698,6 +4715,8 @@ def _decide_conclusion(
     index: Dict[Tuple[str, str, str, str], str],
     exit_ok: bool,
     recon: Optional[Dict[str, Any]],
+    *,
+    assessment: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """四档判定单点：**只读 agent 报的档位 + 数封顶**，然后收编逐条结论与物证引用。
 
@@ -4770,6 +4789,9 @@ def _decide_conclusion(
 
     # ── 支撑**档位本身**的那组物证（封顶③的唯一输入，架构 §2 形态图逐字）
     level_ids = _ids_of(data)
+    if assessment is not None:
+        goal_checks = assessment["checks"]
+        level_ids = assessment["ids"]
 
     # ── 档位：起点 + 三条封顶，一律按下标取 max
     agent_level = data.get("conclusion_level")
@@ -4789,6 +4811,8 @@ def _decide_conclusion(
         indices.append(_LEVELS.index(_LEVEL_CODE_ONLY))
     if not any(ok_by_id.get(i, False) for i in level_ids):   # 封顶③
         indices.append(_LEVELS.index(_LEVEL_CODE_ONLY))
+    if assessment is not None and assessment["ceiling"]["evaluated"]:
+        indices.append(_LEVELS.index(assessment["ceiling"]["ceiling"]))
     level = _LEVELS[max(indices)]
 
     return {
@@ -5040,7 +5064,7 @@ def _map_execution_result(
         "current_step": NODE_NAME,
     }
 
-    if not exec_result["success"]:
+    if not exec_result["success"] and exec_result.get("errors"):
         three_state = _map_category_to_error_type(feedback.category)
         # BUG-S4-G2-01：summary/stderr 可能内嵌敏感值原文，入 node_errors 前 mask
         # （消费侧兜底，同 §9.4 payload/logs 落点范式）。
@@ -5481,6 +5505,13 @@ def execution(state: GlobalState) -> dict:
     # run_in_sandbox / request_user_input。interrupt#3（GraphBubbleUp）直通上浮暂停主图，
     # resume 时本函数体整体重跑、子图从 checkpoint 恢复（工具历史不重放，B2 门禁）。
     # 收尾只认工具执行的真实 sandbox 结果（收集器 + messages 回读），不认 agent 自述（R-S4-01）。
+    numbered = structured(plan) or (state.get("_assessment") or {}).get("version") == 1
+    if numbered:
+        from core.nodes import assessment as stages
+        resumed = stages.resume(state, Path(work_dir).resolve(), plan)
+        if resumed is not None:
+            return resumed
+    before = inventory(Path(work_dir).resolve()) if numbered else {}
     agent_out = _run_execution_agent(state, work_dir, plan)
     prep = agent_out.prep  # 可能为 None（agent 未调 prepare / 子图降级）→ 下游 Optional 分支
     run_results = agent_out.run_results
@@ -5566,6 +5597,11 @@ def execution(state: GlobalState) -> dict:
     # ⇒ 报出的始终是**真因**（没跑完）而不是果（没交出东西）。
     # ⚠ 物证第⑤重要的是**计划外命令**清单（`_reconcile_steps` 的产出），**不是计划步骤本身**
     #   —— 传 `plan["execution_steps"]` 会把计划步骤写出的正常产物一律判不成立。
+    if numbered:
+        return stages.after_run(
+            state, Path(work_dir).resolve(), plan, agent_out, before,
+            step_reconciliation, feedback, revoked, _exit_ok, degraded_credentials,
+        )
     _report = agent_out.report or {}
     _analysis = state.get("paper_analysis") or {}
     _raw_baseline = _analysis.get("baseline_results") if isinstance(_analysis, dict) else None

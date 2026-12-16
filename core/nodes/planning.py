@@ -33,6 +33,7 @@ from config import (
     REACT_MAX_ROUNDS_PLANNING,
 )
 from core.errors import make_node_error
+from core.goal_plan import normalize_goals
 from core.nodes._repo_scoring import REPO_QUALITY_SCORING_SECTION
 from core.react_base import _make_react_wrapper
 from core.state import (
@@ -75,24 +76,29 @@ REPRODUCTION_PLAN_SCHEMA: Dict[str, Any] = {
         "data_preparation": {"type": "array", "items": {"type": "string"}},
         "code_strategy": {"type": "string"},
         "execution_steps": {"type": "array", "items": {"type": "object"}},
-        # S5-05（P9，架构 sp5 §7.5）：定性预期 array 形态——description 必填 + trend 可选，
-        # 不再是 {metric: number} 数值映射（禁编造数值，数值对比只留论文 baseline vs 复现值）。
+        # The controller assigns goal_id after parsing, before review.
         "expected_results": {
             "type": "array",
             "items": {
                 "type": "object",
                 "properties": {
                     "description": {"type": "string"},
-                    "trend": {
-                        "type": ["object", "null"],
-                        "properties": {
-                            "metric": {"type": "string"},
-                            "greater": {"type": "string"},
-                            "lesser": {"type": "string"},
-                        },
+                    "reference": {"type": ["string", "null"]},
+                    "paper_expectation": {
+                        "type": "object",
+                        "properties": {"claim": {"type": "string"},
+                                       "baseline_keys": {"type": "array", "items": {"type": "string"}}},
+                        "required": ["claim", "baseline_keys"],
                     },
+                    "evaluation_criteria": {
+                        "type": "object",
+                        "properties": {"comparison": {"type": "string"}, "acceptance": {"type": "string"}},
+                        "required": ["comparison", "acceptance"],
+                    },
+                    "deviation_note": {"type": ["string", "null"]},
                 },
-                "required": ["description"],
+                "required": ["description", "reference", "paper_expectation",
+                             "evaluation_criteria", "deviation_note"],
             },
         },
         # S5-01（P9，架构 sp5 §5 / §7.1）：所需外部凭证声明，可选属性（map 缺失回填 []）；
@@ -231,13 +237,15 @@ _PLANNING_SYSTEM_PROMPT_BODY = """你是论文复现规划专家。任务是综�
      还是真实实现，这个**步骤形态本身**就越权了。复现代码由代码生成环节统一产出，
      计划只负责规定跑哪个脚本、带什么参数。
 6. expected_results + required_credentials + estimated_time + deliverables：
-   - expected_results（定性预期列表，**严禁编造具体数值**）：每项形如
-     {"description": str, "trend": {"metric": str, "greater": str, "lesser": str} 或 null}：
-     - description：中文定性描述（如「loss 应收敛」「指标应接近论文报告量级」）；
-     - trend（可选）：可机验的相对趋势——metric 为指标名，greater / lesser 为对比的
-       实验组名，语义是「预期 greater 组的该指标高于 lesser 组」；无可比组时置 null；
-     - **禁止**输出 {指标名: 数值} 形式的数值预期，禁止凭空捏造任何具体数字；
-       论文真实 baseline 数字已由论文分析环节提取，**不要**在计划中复述。
+   - expected_results：每个目标写一条，编号由主程序分配。
+     - description 定性描述问题。reference 指出论文章节、图表位置，无法定位填 null。
+     - paper_expectation.claim 写原始主张和适用条件，baseline_keys 只引用已有 baseline_results
+       中的唯一指标名。定性目标可用空数组。严禁编造具体数值，禁止凭空捏造任何具体数字。
+       论文数字**不要**在计划中复述。
+     - evaluation_criteria.comparison 列出本次必需的数据集、实验组、参数和指标，
+       acceptance 明确判断方向、必须覆盖的范围和可验证的达标条件。趋势比较也写在这里。
+       容差要有依据，不套用统一阈值。没有量化依据时明确可检查的定性标准。
+     - deviation_note 说明缩减或替换的原因和验证边界，无调整填 null。
    - required_credentials（所需外部凭证/资源声明列表）：逐项声明复现真实运行所依赖的
      外部凭证，每项恰含两键 {"purpose_key": str, "purpose": str}：
      - purpose_key 命名约定：Git 私有仓库凭证用 "git_credential:<host>"
@@ -279,7 +287,7 @@ _PLANNING_SYSTEM_PROMPT_BODY = """你是论文复现规划专家。任务是综�
 
 【本篇论文的达标线：success_criteria 字段】
 这一项要回答的是：**对这篇论文而言，什么样的结果才说明论文的核心结论确实被印证了。**
-它是之后核对结果时唯一的判断依据，也会原样展示给用户审核，所以必须针对这篇论文来写。
+它概括本次获批范围内的整体要求，逐项目标按 evaluation_criteria 判定。原文对照仅在报告解释。
 - 推导原料：上下文里论文分析已经给出的 metrics（论文用的指标名）、datasets（数据集名）、
   baseline_results（论文自己报出来的结果）、method_summary（方法概述）。一律从这些
   已有事实出发，**不要另去凭空发明一套指标，也不要编造论文没报过的数字**；
@@ -303,7 +311,9 @@ _PLANNING_SYSTEM_PROMPT_BODY = """你是论文复现规划专家。任务是综�
     "data_preparation": [str, ...],
     "code_strategy": "use_repo" | "hybrid" | "from_scratch",
     "execution_steps": [ {"step_name": str, "command": str, "expected_output": str, "estimated_minutes": "8"}, ... ],
-    "expected_results": [ {"description": str, "trend": {"metric": str, "greater": str, "lesser": str} | null}, ... ],
+    "expected_results": [{"description": str, "reference": str | null,
+      "paper_expectation": {"claim": str, "baseline_keys": [str]},
+      "evaluation_criteria": {"comparison": str, "acceptance": str}, "deviation_note": str | null}],
     "required_credentials": [ {"purpose_key": str, "purpose": str}, ... ],
     "estimated_time": str,
     "deliverables": [str, ...],
@@ -1023,7 +1033,16 @@ def planning(state: GlobalState) -> dict:
     if not updates.get("reproduction_plan"):
         updates["reproduction_plan"] = _minimal_plan(state, "missing_plan")
 
-    # 步骤 2：构造审核 payload + interrupt（阻塞等待 Command(resume=decision)）。
+    # Only new planning rounds enter the numbered protocol. Loading a saved plan
+    # in coding, execution or reporting never assigns IDs retroactively.
+    review_plan = dict(updates["reproduction_plan"])
+    review_plan["expected_results"] = normalize_goals(
+        _coerce_expected_results(review_plan.get("expected_results"))
+    )
+    updates["reproduction_plan"] = review_plan
+    updates["_assessment"] = {"version": 1}
+
+    # 步骤 2：构造审核 payload + interrupt。
     # S2-13：本轮 _map_planning_result 合并用户提供仓库后会把更新的 resource_info /
     # _planning_switch_failed 写进 updates；payload 优先取本轮 updates（携真实 quality_score
     # 与失败标记回审核页），否则回落到 state（首次进入 planning 时）。

@@ -126,6 +126,8 @@ _GUARDED_CONSTANTS: Tuple[Tuple[str, str], ...] = (
     # === Sprint 8 批次 3（T-S8-3-10 一次登记，2026-11-06）===
     # 批次 3 新增的报告侧文案（每一条都直接印给用户，故逐条进表）。
     ("core.nodes.reporting", "_LEGACY_CONCLUSION_NOTE"),
+    ("core.nodes.reporting", "_MISMATCH_NOTE"),
+    ("core.nodes.reporting", "_MISSING_GOAL_NOTE"),
     ("core.nodes.reporting", "_ANNOTATION_NOTICES_LEAD"),
     ("core.nodes.reporting", "_LEVEL_BANNER_SUCCESS"),
     ("core.nodes.reporting", "_LEVEL_BANNER_PARTIAL"),
@@ -221,8 +223,8 @@ _GUARDED_CONSTANTS: Tuple[Tuple[str, str], ...] = (
 #   ⇒ 按同一维护语义逐条进表，**常量表与两个计数同批落盘**（否则 `==` 闭合当场红）。⟧
 # --------------------------------------------------------------------------- #
 EXPECTED_TERM_LABELS_N: int = 45
-EXPECTED_CONSTANTS_N: int = 69
-EXPECTED_N: int = EXPECTED_TERM_LABELS_N + EXPECTED_CONSTANTS_N  # == 114
+EXPECTED_CONSTANTS_N: int = 71
+EXPECTED_N: int = EXPECTED_TERM_LABELS_N + EXPECTED_CONSTANTS_N  # == 116
 
 # 既有守门黑名单的核心词（只做"没被掏空"的下界校验，
 # 不写成相等——日后清理那 16 处时 `_BLACKLIST` 可能合法扩充）。

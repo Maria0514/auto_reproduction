@@ -468,7 +468,7 @@ def dump_realrun_bundle(
 def list_threads(db_path: Path) -> List[str]:
     import sqlite3
 
-    conn = sqlite3.connect(f"file:{Path(db_path).resolve()}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
     try:
         rows = conn.execute(
             "SELECT thread_id, MAX(checkpoint_id) FROM checkpoints GROUP BY thread_id"
@@ -485,7 +485,7 @@ def read_state_from_checkpoint(db_path: Path, thread_id: str) -> Dict[str, Any]:
     from langgraph.checkpoint.sqlite import SqliteSaver
 
     conn = sqlite3.connect(
-        f"file:{Path(db_path).resolve()}?mode=ro", uri=True, check_same_thread=False
+        f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False
     )
     try:
         saver = SqliteSaver(conn)

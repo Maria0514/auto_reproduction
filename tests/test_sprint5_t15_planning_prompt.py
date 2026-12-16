@@ -102,12 +102,11 @@ def test_cp_1_5_1_prompt_forbids_fabricated_numbers():
 
 
 def test_cp_1_5_1_prompt_expected_results_qualitative_form():
-    """P7：expected_results 指令为定性描述 + 可选 trend 结构（metric/greater/lesser）。"""
+    """New planning contract distinguishes paper references and approved criteria."""
     assert "定性" in _BODY
-    assert '"trend"' in _BODY or "trend" in _BODY
-    for key in ("metric", "greater", "lesser"):
-        assert key in _BODY, f"trend 结构键 {key} 应出现在主体指令中"
-    assert '"description"' in _BODY or "description" in _BODY
+    for key in ("description", "reference", "baseline_keys", "comparison", "acceptance", "deviation_note"):
+        assert key in _BODY
+
 
 
 def test_cp_1_5_1_prompt_required_credentials_instruction():
@@ -145,21 +144,16 @@ def test_cp_1_5_1_prompt_tail_terminology_section_present():
 
 
 def test_cp_1_5_2_schema_expected_results_is_array_form():
-    """P9：expected_results 为 array 形态——items 中 description 必填、trend 可选，
-    无 {metric: number} 数值映射（AC-S5-09）。"""
     prop = _SCHEMA["properties"]["expected_results"]
-    assert prop["type"] == "array", "expected_results 应为 array 形态（不再是 object 数值映射）"
+    assert prop["type"] == "array"
     items = prop["items"]
     assert items["type"] == "object"
-    assert items["required"] == ["description"], "description 必填、trend 不在 required 中"
-    assert "description" in items["properties"]
-    assert "trend" in items["properties"]
-    trend = items["properties"]["trend"]
-    # trend 可空（object 或 null），三键为 metric/greater/lesser。
-    assert "null" in trend["type"]
-    assert set(trend["properties"].keys()) == {"metric", "greater", "lesser"}
-    # 无数值映射残留：items 属性中不存在 number 类型的开放映射。
+    assert set(items["required"]) == set(items["properties"]) == {
+        "description", "reference", "paper_expectation", "evaluation_criteria", "deviation_note"
+    }
     assert items["properties"]["description"]["type"] == "string"
+    assert items["properties"]["evaluation_criteria"]["required"] == ["comparison", "acceptance"]
+    assert items["properties"]["paper_expectation"]["required"] == ["claim", "baseline_keys"]
 
 
 def test_cp_1_5_2_schema_required_credentials_two_keys():

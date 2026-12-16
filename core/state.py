@@ -5,6 +5,7 @@
 """
 
 from typing import TypedDict, Optional, List, Dict, Any, Literal, Union, cast
+from typing_extensions import NotRequired
 from enum import Enum
 
 
@@ -161,6 +162,7 @@ class ReproductionPlan(TypedDict):
     data_preparation: List[str]
     code_strategy: str
     execution_steps: List[Dict[str, str]]
+    # New plans have six fields per goal. Old description/trend snapshots stay readable.
     expected_results: List[Dict[str, Any]]
     estimated_time: str
     deliverables: List[str]
@@ -295,7 +297,8 @@ class GlobalState(TypedDict):
     # === Sprint 3 新增（dev_loop 修复循环路由 + 子预算，架构 §5 / §7 回问 1+4）===
     # 下划线前缀标识"内部字段，UI 不直接展示原始字段名"（沿用 sp2 _planning_revise_count 范式）。
     # 二者均为单值，last-write-wins 正确，**不加 reducer**（must-fix-1：绝不给任何 List 字段加 reducer）。
-    _dev_loop_route: Optional[str]              # 路由意图标记（execution 写，_route_after_execution 读；如 "retry_coding"）
+    _assessment: NotRequired[Dict[str, Any]]  # Internal run/checkpoint, never model supplied.
+    _dev_loop_route: Optional[str]
     _dev_loop_llm_calls: int                    # 修复循环子预算累计（coding/execution 在修复回合内 read-modify-write 累加；默认 0）
     # Sprint 4 语义收窄（dev-plan sp4 §7.3 / 架构 sp4 §4.2 落点 B，A2 顺带备注）：
     # _dev_loop_llm_calls 自 sp4 起仅由 execution 编排层单点累计（coding 本就不写此字段），

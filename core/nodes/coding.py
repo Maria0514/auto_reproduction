@@ -43,6 +43,8 @@ from langgraph.types import interrupt
 
 from config import REACT_MAX_ROUNDS_CODING, WORKSPACE_DIR
 from core.errors import make_node_error
+from core.goal_plan import structured
+from core.result_summary import EXPORT_CONTRACT
 from core.react_base import _make_react_wrapper
 from core.state import GlobalState
 from core.secrets_store import (
@@ -476,6 +478,12 @@ def _build_coding_context(state: GlobalState) -> Dict[str, Any]:
         success_criteria = plan.get("success_criteria") or ""
         if success_criteria:
             payload["success_criteria"] = success_criteria
+
+    if structured(plan) or (state.get("_assessment") or {}).get("version") == 1:
+        payload["result_export"] = EXPORT_CONTRACT
+        repair = (state.get("_assessment") or {}).get("repair")
+        if repair:
+            payload["required_repair"] = repair
 
     # === 修复回合：只保留反馈裁剪（code_output_dir 已上移无条件注入）===
     exec_result = state.get("execution_result")
