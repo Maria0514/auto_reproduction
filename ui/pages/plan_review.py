@@ -30,7 +30,7 @@ from config import STREAMLIT_POLL_INTERVAL
 from ui.term_map import humanize
 # S6-05 计划自洽交叉检查（T-S6-1-4）：纯函数，零 LLM，零 state 写入。
 from core.plan_checks import check_plan
-from core.goal_plan import baseline_value, structured
+from core.goal_plan import baseline_display, baseline_entry, structured
 
 logger = logging.getLogger(__name__)
 
@@ -428,8 +428,8 @@ def _render_plan(plan: Dict, baselines: Optional[Dict] = None) -> None:
                     st.text(f"论文出处　{goal.get('reference') or '未定位'}")
                     st.text(f"原始预期　{paper.get('claim', '')}")
                     for name in paper.get("baseline_keys", []):
-                        value = baseline_value(baselines, name)
-                        st.text(f"{name}　{value if value is not None else '未找到唯一原值'}")
+                        _, value, reason = baseline_entry(baselines, name)
+                        st.text(f"{name}　{reason or baseline_display(value)}")
                     st.text(f"比较条件　{criteria.get('comparison') or '未说明'}")
                     st.text(f"达标标准　{criteria.get('acceptance') or '未说明'}")
                     if not criteria.get("acceptance") or not criteria.get("comparison"):

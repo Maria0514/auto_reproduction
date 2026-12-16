@@ -70,6 +70,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from config import WORKSPACE_DIR
+from core.goal_plan import baseline_display
 from core.secrets_store import mask_value
 from core.honesty_audit import audit_code_dir
 # ★ 完成度分母只有一个取数点（BUG-S7-11-01 / dev-plan §49.2 第 7 条）：判定层
@@ -884,9 +885,15 @@ def _evidence_cell(evidence_ids: Any, by_id: Dict[str, Dict[str, Any]]) -> str:
             continue
         source = record.get("path") or record.get("metric") or ""
         value = record.get("value")
-        text = f"`{_md_escape_inline(key)}` {_md_escape_inline(source)}"
-        if value is not None and str(value) != "":
-            text += f" = {_md_escape_inline(value)}"
+        label = f"`{_md_escape_inline(key)}`"
+        if "baseline_key" in record:
+            text = f"{label} {_assessment_text(record['baseline_key'] or source)}"
+            if value is not None:
+                text += f" · {_assessment_text(baseline_display(value))}"
+        else:
+            text = f"{label} {_md_escape_inline(source)}"
+            if value is not None and str(value) != "":
+                text += f" = {_md_escape_inline(value)}"
         if record.get("ok") is not True:
             text += f" {_EVIDENCE_NOT_VERIFIED_LABEL}"
             # 🔴 理由首次对用户可见（`T-S8-7-5`）：`execution` 早已把 `reason` 定性为

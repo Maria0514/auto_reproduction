@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 from uuid import uuid4
 
-from core.goal_plan import baseline_value, text
+from core.goal_plan import baseline_entry, text
 from core.secrets_store import mask_value
 from sandbox.local_venv import run_in_venv
 
@@ -389,11 +389,10 @@ class EvidenceReader:
             key for goal in goals for key in goal["paper_expectation"]["baseline_keys"]
         )
         for name in baseline_keys:
-            value = baseline_value(baselines,name)
-            ok = decimal(value) is not None
+            source_key, value, reason = baseline_entry(baselines, name)
             self.rows.append({"id":f"E{len(self.rows)+1}", "metric":name,
-                              "value":str(value) if ok else None,"ok":ok,
-                              "reason":"" if ok else "论文指标缺失、重名或非数值"})
+                              "baseline_key":source_key, "value":value,
+                              "ok":not reason, "reason":reason})
 
 
 

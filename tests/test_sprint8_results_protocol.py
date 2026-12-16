@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import sandbox.local_venv as sandbox
 from core import result_summary as rs
-from core.goal_plan import normalize_goals
+from core.goal_plan import baseline_value, normalize_goals
 from core.nodes.execution import _locate_field_value
 
 
@@ -25,8 +25,9 @@ def test_numbered_goals():
                          "evaluation_criteria", "deviation_note"}
     assert goal["goal_id"] == "G1"
     assert normalize_goals([goal,goal])[1]["goal_id"] == "G2"
-    assert rs.baseline_value({"acc": 0, "ACC": 0.9}, "acc") is None
-    assert rs.baseline_value({"ACC": 0}, "acc") == 0
+    assert baseline_value({"acc": 0, "ACC": 0.9}, "acc") is None
+    assert baseline_value({"ACC": 0}, "acc") == 0
+    assert baseline_value({"standard_t-SNE": "定性结果"}, "standard-t-SNE") is None
 
 
 def sample(tmp_path: Path):

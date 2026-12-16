@@ -240,7 +240,8 @@ _PLANNING_SYSTEM_PROMPT_BODY = """你是论文复现规划专家。任务是综�
    - expected_results：每个目标写一条，编号由主程序分配。
      - description 定性描述问题。reference 指出论文章节、图表位置，无法定位填 null。
      - paper_expectation.claim 写原始主张和适用条件，baseline_keys 只引用已有 baseline_results
-       中的唯一指标名。定性目标可用空数组。严禁编造具体数值，禁止凭空捏造任何具体数字。
+       中的唯一键，逐字复制，保留下划线、连字符和空格。读取对应结果、条件及出处。
+       定性结论已有记录时也引用其键，没有对应记录可用空数组。严禁编造具体数值，禁止凭空捏造任何具体数字。
        论文数字**不要**在计划中复述。
      - evaluation_criteria.comparison 列出本次必需的数据集、实验组、参数和指标，
        acceptance 明确判断方向、必须覆盖的范围和可验证的达标条件。趋势比较也写在这里。

@@ -91,7 +91,8 @@ class TestCP151PlanningPromptGuard:
         # 再前一基线 ef6d267030fd2a0c（5900 字符 / 11168 字节，S7-10）；
         # 更早 a7cad88cdb205c5f（5424 字符，S7-08）。
         # S8 R1: five model fields plus the controller-assigned goal ID.
-        EXPECTED_HASH = "1737942263e57937"
+        # S8: copy baseline keys verbatim, including qualitative paper results.
+        EXPECTED_HASH = "a9ff59c83c7a817a"
 
         assert actual_hash == EXPECTED_HASH, (
             f"planning prompt 主体字节已变更（当前：{actual_hash}，基线：{EXPECTED_HASH}）"

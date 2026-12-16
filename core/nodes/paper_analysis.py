@@ -42,7 +42,8 @@ PAPER_ANALYSIS_SCHEMA: Dict[str, Any] = {
             "description": "硬件需求（中文主字段，自 Sprint 2 起语义反转为中文）。",
         },
         "framework": {"type": ["string", "null"]},
-        "baseline_results": {"type": "object", "additionalProperties": True},
+        "baseline_results": {"type": "object", "additionalProperties": True,
+                             "description": "每条基准用唯一键保存论文结果、适用条件、出处和原文摘录。"},
         "sections_read": {"type": "array", "items": {"type": "string"}},
         "analysis_notes": {"type": "string"},
         "method_summary_en": {
@@ -94,6 +95,10 @@ _ANALYSIS_SYSTEM_PROMPT_BODY = """你是深度论文分析专家，专注于从 
 - method_summary：来自 Method 章节；缺失时回退到 Introduction / abstract，并在 analysis_notes 中标注降级来源。
 - key_formulas：来自 Method + Introduction，使用 LaTeX 字符串数组；无明确公式时给空数组。
 - datasets / metrics / hyperparams / hardware_requirements / baseline_results：优先来自 Experiments / Results 章节。
+- baseline_results 由你从实际读过的论文中提取。每项使用稳定且唯一的键，值为
+  {"value":"论文结果或主张","conditions":"适用条件","source":"章节或图表位置","quote":"简短原文摘录"}。
+  保留单位、比较对象、数据集、规模、区间和近似措辞。趋势和定性结论照实记录，不强行量化。
+  quote 只能逐字摘录，不能把转述当作原文。无法定位的出处或原文填 null 并在 analysis_notes 说明。
 - framework：从 Method / Introduction 中识别（PyTorch / TensorFlow / JAX 等），未提及时设为 null。
 - sections_read：实际成功读取的章节名列表（与工具调用历史一致）。
 - analysis_notes：自由文本，记录读取过程中的降级、缺失字段、不确定性等元信息。

@@ -381,15 +381,22 @@ def test_readonly_react_without_network(monkeypatch):
     llm.bind_tools.return_value=llm
     answer=response(verdict("G1"))[0]
     llm.invoke.side_effect=[
-        AIMessage(content="",tool_calls=[{"id":"read","name":"read_evidence","args":{"evidence_id":"E1"}}]),
+        AIMessage(content="",tool_calls=[{"id":"read","name":"read_evidence","args":{"evidence_id":"E37"}}]),
         AIMessage(content="<result>"+json.dumps(answer)+"</result>"),
     ]
     monkeypatch.setattr(ev,"create_llm",lambda cfg:llm)
     monkeypatch.setattr(ev,"resolve_llm_config",lambda *args:{})
     data={"checks":{},"issues":[],"reconciliation":{}}
+    paper = {"id":"E37","metric":"quality","baseline_key":"quality","ok":True,
+             "value":{"value":"质量基本不变","source":"图 3"}}
+    rows = [{"id":f"E{i}"} for i in range(1,37)] + [paper]
     out,calls=ev.assess({"llm_config_set":{},"reproduction_plan":{}},[{"goal_id":"G1"}],
-                        data,[{"id":"E1"}],5)
+                        data,rows,5)
     assert out==answer and calls==2, data["issues"]
+    context = json.loads(llm.invoke.call_args_list[0].args[0][1].content)
+    assert paper not in context["evidence"]["records"]
+    assert context["paper_references"] == [{"id":"E37","metric":"quality"}]
+    assert json.loads(llm.invoke.call_args_list[1].args[0][-1].content)["records"] == [paper]
     assert [t.name for t in llm.bind_tools.call_args.args[0]]==["read_evidence"]
     reader, = llm.bind_tools.call_args.args[0]
     assert set(reader.args) == {"offset", "evidence_id", "conditions"}
@@ -457,6 +464,52 @@ def test_failure_is_still_repairable(flow):
     assert step()=="coding"
     assert not exporter.called and not judge.called
     assert s["execution_result"]["conclusion"]["level"]=="失败" and s["node_errors"]
+
+
+@pytest.mark.parametrize("value",[
+    "Average 1-nearest neighbor error about 0.08 across settings.",
+    "误差在 1% 至 3% 之间", "增加角度未明显降低质量", [0.01, 0.03], 0,
+    {"value":"耗时近似线性增长","conditions":"固定维度","source":"图 3","quote":"linear | trend"},
+])
+def test_paper_reference_preserves_analysis_and_agent_judgment(flow, value):
+    s,step,_,_,judge = flow
+    goal = s["reproduction_plan"]["expected_results"][0]
+    goal["paper_expectation"]["baseline_keys"] = ["quality"]
+    s["paper_analysis"] = {"baseline_results":{"Quality":value}}
+    first = verdict("G1",paper="没印证上")
+    first["paper_check"]["evidence_ids"] = ["E1","E2"]
+    judge.return_value = response(first,verdict("G2"),ids=["E1","E2"])
+    assert step()=="execution" and step()=="reporting"
+    row = judge.call_args.args[3][-1]
+    assert row["ok"] and row["value"] == value and row["baseline_key"]=="Quality"
+    conclusion = s["execution_result"]["conclusion"]
+    assert conclusion["goal_checks"][0]["paper_check"]["verdict"] == "没印证上"
+    assert conclusion["level"] == "复现成功" and conclusion["level_evidence_ids"] == ["E1"]
+    md = report._render_report(s,report._determine_report_form(s),None)
+    assert "Quality" in md
+    if isinstance(value, dict):
+        assert all(x in md for x in ("图 3","固定维度","耗时近似线性增长","linear \\| trend"))
+    elif isinstance(value, str):
+        assert value in md
+
+
+@pytest.mark.parametrize("baselines,reason",[
+    ({"other":"text"},"未找到"), ({"ACC":0,"acc":1},"重名"), ({"acc":" "},"为空"),
+    ({"acc":None},"为空"), ({"acc":{"source":"Fig. 3"}},"为空"), ({"acc":[]},"为空")
+])
+def test_bad_paper_reference_only_limits_paper_check(flow, baselines, reason):
+    s,step,runner,exporter,judge = flow
+    s["reproduction_plan"]["expected_results"][0]["paper_expectation"]["baseline_keys"] = ["acc"]
+    s["paper_analysis"] = {"baseline_results":baselines}
+    first = verdict("G1",paper="印证上了")
+    first["paper_check"]["evidence_ids"] = ["E1","E2"]
+    judge.return_value = response(first,verdict("G2"))
+    assert step()=="execution" and step()=="reporting"
+    c = s["execution_result"]["conclusion"]
+    check = c["goal_checks"][0]
+    assert check["paper_check"]["verdict"] == "无法核实" and reason in check["paper_check"]["reason"]
+    assert check["plan_check"]["verdict"] == "达标" and c["level"]=="复现成功"
+    assert runner.call_count==exporter.call_count==1
 
 
 def test_independent_verification():
