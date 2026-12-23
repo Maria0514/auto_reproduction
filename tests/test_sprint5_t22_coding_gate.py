@@ -31,7 +31,6 @@ import importlib
 import inspect
 import json
 import logging
-import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, TypedDict
 
@@ -538,13 +537,13 @@ def test_cp_2_2_4_gate_interrupt_bubbles_and_pauses_graph(tmp_path, monkeypatch)
 # ===========================================================================
 
 
-def test_cp_2_2_5_graph_py_zero_change():
-    """graph.py 零改动是验收面：工作区该文件必须干净（git status 空输出）。"""
-    out = subprocess.run(
-        ["git", "status", "--porcelain", "--", "core/graph.py"],
-        cwd=_REPO_ROOT, capture_output=True, text=True, check=True,
-    )
-    assert out.stdout.strip() == "", f"core/graph.py 不得有任何改动: {out.stdout!r}"
+def test_cp_2_2_5_graph_coding_gate_routes():
+    """SP8 adds read-only execution passes. Only coding repairs may reenter the gate."""
+    route = importlib.import_module("core.graph")._route_after_execution
+    assert route({"_dev_loop_route": "retry_coding"}) == "coding"
+    for intent in ("assess_results", "retry_assessment", "await_dev_loop_interrupt"):
+        assert route({"_dev_loop_route": intent}) == "execution"
+    assert route({"_dev_loop_route": None}) == "reporting"
 
 
 def test_cp_2_2_5_graph_registers_composite_same_symbol():

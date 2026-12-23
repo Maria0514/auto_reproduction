@@ -126,6 +126,8 @@ _GUARDED_CONSTANTS: Tuple[Tuple[str, str], ...] = (
     # === Sprint 8 批次 3（T-S8-3-10 一次登记，2026-11-06）===
     # 批次 3 新增的报告侧文案（每一条都直接印给用户，故逐条进表）。
     ("core.nodes.reporting", "_LEGACY_CONCLUSION_NOTE"),
+    ("core.nodes.reporting", "_MISMATCH_NOTE"),
+    ("core.nodes.reporting", "_MISSING_GOAL_NOTE"),
     ("core.nodes.reporting", "_ANNOTATION_NOTICES_LEAD"),
     ("core.nodes.reporting", "_LEVEL_BANNER_SUCCESS"),
     ("core.nodes.reporting", "_LEVEL_BANNER_PARTIAL"),
@@ -159,7 +161,6 @@ _GUARDED_CONSTANTS: Tuple[Tuple[str, str], ...] = (
     ("core.nodes.execution", "_EV_REASON_SOURCE_MISSING"),
     ("core.nodes.execution", "_EV_REASON_SOURCE_AMBIGUOUS"),
     ("core.nodes.execution", "_EV_REASON_OUT_OF_SCOPE"),
-    ("core.nodes.execution", "_EV_REASON_IN_EXTRA_COMMAND"),
     ("core.nodes.execution", "_EV_REASON_NOT_FOUND"),
     ("core.nodes.execution", "_EV_REASON_UNREADABLE"),
     ("core.nodes.execution", "_EV_REASON_READ_ERROR"),
@@ -174,7 +175,7 @@ _GUARDED_CONSTANTS: Tuple[Tuple[str, str], ...] = (
     ("core.nodes.execution", "_VERDICT_UNVERIFIABLE"),
     # === Sprint 8 批次 7 新增（S8-15 证据形态契约，T-S8-7-7 / CP-7.7-4）===
     # 六条新 reason：五条形态 / 取值理由（`T-S8-7-4` 接线）+ 一条派生理由（`T-S8-7-2`）。
-    # 它们与上面 13 条 `_EV_REASON_*` **同一条通道**：落台账的 `reason` ⇒ `_evidence_cell`
+    # 它们与上面 12 条 `_EV_REASON_*` **同一条通道**：落台账的 `reason` ⇒ `_evidence_cell`
     # 印进报告的物证单元格（`T-S8-7-5`）⇒ 用户眼前可见。⇒ 按本文件维护语义逐条进表。
     # 🔴 六条**同批**进表 + 两个计数**同批** +6（`==` 闭合，禁止留到下一批、禁止放宽成不等式）。
     ("core.nodes.execution", "_EV_REASON_VALUE_NOT_A_NUMBER"),
@@ -221,8 +222,8 @@ _GUARDED_CONSTANTS: Tuple[Tuple[str, str], ...] = (
 #   ⇒ 按同一维护语义逐条进表，**常量表与两个计数同批落盘**（否则 `==` 闭合当场红）。⟧
 # --------------------------------------------------------------------------- #
 EXPECTED_TERM_LABELS_N: int = 45
-EXPECTED_CONSTANTS_N: int = 69
-EXPECTED_N: int = EXPECTED_TERM_LABELS_N + EXPECTED_CONSTANTS_N  # == 114
+EXPECTED_CONSTANTS_N: int = 70  # 批次 8 移除按计划外命令路径拒收的理由
+EXPECTED_N: int = EXPECTED_TERM_LABELS_N + EXPECTED_CONSTANTS_N  # == 115
 
 # 既有守门黑名单的核心词（只做"没被掏空"的下界校验，
 # 不写成相等——日后清理那 16 处时 `_BLACKLIST` 可能合法扩充）。

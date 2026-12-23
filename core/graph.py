@@ -141,6 +141,8 @@ def _route_after_execution(state: GlobalState) -> str:
         6. 其余（B 档成功 / 降级 / 兜底）                  -> ``"reporting"``。
     """
     route = state.get("_dev_loop_route")
+    if route in ("assess_results", "retry_assessment", "review_steps", "execute_steps"):
+        return "execution"
     if route == "await_dev_loop_interrupt":
         return "execution"          # self-loop：commit 边界后重入触发 interrupt#2（命门）
     if route == "retry_coding":

@@ -201,12 +201,12 @@ def test_cp_7_5_2_old_ledger_without_reason_is_unchanged() -> None:
 # ===========================================================================
 # `T-S8-7-5` / CP-7.5-3：无新渲染原语 + 转义与脱敏
 # ===========================================================================
-#: 改前（`git show HEAD:core/nodes/reporting.py`）的顶层函数集合，**逐一相同**。
+#: 批次 8 仅增加双判断渲染与安全文本处理。物证理由仍由 _evidence_cell 统一渲染。
 _REPORTING_TOP_FUNCTIONS = [
-    "_assemble_conclusion", "_budget_truncation_neutral_note", "_credential_purpose_map",
+    "_assemble_conclusion", "_assessment_text", "_budget_truncation_neutral_note", "_credential_purpose_map",
     "_determine_report_form", "_evidence_cell", "_flatten_entries", "_fmt_metric_value",
     "_header", "_is_code_only", "_md_escape_inline", "_parse_error_category",
-    "_render_annotation_notices", "_render_audit_findings", "_render_code_only",
+    "_render_annotation_notices", "_render_assessment", "_render_audit_findings", "_render_code_only",
     "_render_degraded", "_render_environment_lines", "_render_fix_loop_history",
     "_render_full_success", "_render_goal_checks", "_render_node_errors", "_render_report",
     "_render_result_blocks", "_render_step_reconciliation", "_render_success_criteria",

@@ -53,7 +53,9 @@ from config import STREAMLIT_PAGE_INPUT
 # 复用 reporting 节点的三形态判定 + 两级结论判定（reporting.py 仅 import config +
 # core.state，轻量，不拉起 LLM / langchain 重链路）——形态卡片与报告正文同一判定，
 # 杜绝两份不一致结论（sp5 T-S5-3-5：full_success 卡片按 conclusion.level 两级措辞）。
-from core.nodes.reporting import _assemble_conclusion, _determine_report_form
+from core.nodes.reporting import (
+    _assemble_conclusion, _determine_report_form, _render_goal_checks, _MISMATCH_NOTE,
+)
 # S5-09 术语治理（T-S5-3-5）：内部枚举经 humanize 转用户可读中文再渲染。
 from ui.term_map import humanize
 
@@ -307,6 +309,13 @@ def _render_conclusion_card(form: str, state: Dict) -> None:
     sp5 T-S5-3-5：full_success 经 ``_conclusion_card_key`` 按 conclusion.level
     两级分卡（与报告正文同判定同措辞）；code_only / degraded 卡片不变。
     """
+    saved = (state.get("execution_result") or {}).get("conclusion") or {}
+    if form != "code_only" and isinstance(saved, dict) and "goal_checks_ceiling" in saved:
+        st.subheader(f"复现结论 · {saved.get('level', '待评测')}")
+        if saved.get("completed_with_mismatch"):
+            st.warning(_MISMATCH_NOTE)
+        st.caption("按获批方案评级，原论文对照单独列示。")
+        return
     card_key = _conclusion_card_key(form, state)
     title, desc, bg, border, color = _FORM_CARD_SPEC.get(
         card_key, _FORM_CARD_SPEC["degraded"]
@@ -335,6 +344,8 @@ def _render_metrics_section(state: Dict) -> None:
     conclusion = _assemble_conclusion(
         state, state.get("execution_result"), state.get("honesty_audit")
     )
+    if "goal_checks_ceiling" in conclusion:
+        st.markdown("\n".join(_render_goal_checks(conclusion)))
     blocks = _result_blocks(conclusion)
     if not blocks:
         st.caption(_NO_RESULT_BLOCKS_NOTE)
@@ -506,7 +517,8 @@ def render() -> None:
     _render_conclusion_card(form, state)
 
     # --- 降级原因（degraded 形态专属，置于结论卡片之后醒目展示）---
-    if form == "degraded":
+    saved = (state.get("execution_result") or {}).get("conclusion") or {}
+    if form == "degraded" and not (isinstance(saved, dict) and saved.get("completed_with_mismatch")):
         _render_degradation_section(state)
         st.divider()
 

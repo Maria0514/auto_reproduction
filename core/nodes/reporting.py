@@ -70,6 +70,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from config import WORKSPACE_DIR
+from core.goal_plan import baseline_display
+from core.secrets_store import mask_value
 from core.honesty_audit import audit_code_dir
 # ★ 完成度分母只有一个取数点（BUG-S7-11-01 / dev-plan §49.2 第 7 条）：判定层
 # （execution）与展示层（本模块）共用 core.state 里的 completion_denominator，绝不在此
@@ -219,7 +221,7 @@ def _assemble_conclusion(
     raw_level = conclusion.get("level")
 
     raw_checks = conclusion.get("goal_checks")
-    if isinstance(raw_checks, list) and raw_checks:
+    if isinstance(raw_checks, list):
         # 新快照：执行环节判的三态**原样透传**，报告侧一个字段都不改（不重判、
         # 不改写 verdict、不补 evidence_ids —— 那是 `_decide_conclusion` 的活）。
         goal_checks: List[Any] = list(raw_checks)
@@ -263,7 +265,17 @@ def _assemble_conclusion(
     # 单参里必须带得上台账。已在 dev-plan 如实登记（口径冲突，不是静默改契约）。
     raw_ledger = conclusion.get("evidence_ledger")
     raw_blocks = conclusion.get("result_blocks")
+    assessment: Dict[str, Any] = {}
+    if isinstance(conclusion.get("goal_checks_ceiling"), dict):
+        assessment = {
+            "goal_checks_ceiling": conclusion["goal_checks_ceiling"],
+            "completed_with_mismatch": conclusion.get("completed_with_mismatch") is True,
+            "approved_goals": plan.get("expected_results") or [] if isinstance(plan, dict) else [],
+            "run_ledger": conclusion.get("run_ledger") or {},
+            "level_evidence_ids": conclusion.get("level_evidence_ids") or [],
+        }
     return {
+        **assessment,
         "level": raw_level if isinstance(raw_level, str) else "",
         "annotations": annotations,
         "goal_checks": goal_checks,
@@ -496,7 +508,7 @@ _SCALE_REDUCED_NOTE_LEAD: str = "本次是怎么缩的、这台机器够不够�
 #: "指标对比表仅供参考、不做硬性判定"那半句**逐字保留**。
 _SUCCESS_CRITERIA_NOTE: str = (
     "判定口径：**档位由执行环节照计划里写明的**本篇成功标准**判出**，系统逐条核验它交出的"
-    "物证能否对上；四条客观封顶（命令跑挂 / 计划步骤没跑完 / 支撑物证一条都不成立）"
+    "物证能否对上；三条客观封顶（命令跑挂 / 计划步骤没跑完 / 支撑物证一条都不成立）"
     "只在它报高时往下压。本报告只如实呈现判据与物证，**不另行判定、也不写死阈值**。"
 )
 
@@ -873,9 +885,15 @@ def _evidence_cell(evidence_ids: Any, by_id: Dict[str, Dict[str, Any]]) -> str:
             continue
         source = record.get("path") or record.get("metric") or ""
         value = record.get("value")
-        text = f"`{_md_escape_inline(key)}` {_md_escape_inline(source)}"
-        if value is not None and str(value) != "":
-            text += f" = {_md_escape_inline(value)}"
+        label = f"`{_md_escape_inline(key)}`"
+        if "baseline_key" in record:
+            text = f"{label} {_assessment_text(record['baseline_key'] or source)}"
+            if value is not None:
+                text += f" · {_assessment_text(baseline_display(value))}"
+        else:
+            text = f"{label} {_md_escape_inline(source)}"
+            if value is not None and str(value) != "":
+                text += f" = {_md_escape_inline(value)}"
         if record.get("ok") is not True:
             text += f" {_EVIDENCE_NOT_VERIFIED_LABEL}"
             # 🔴 理由首次对用户可见（`T-S8-7-5`）：`execution` 早已把 `reason` 定性为
@@ -995,6 +1013,64 @@ def _render_result_blocks(conclusion: Dict[str, Any]) -> List[str]:
     return lines
 
 
+_MISMATCH_NOTE = "实验完成，多数目标未达到获批方案的要求"
+_MISSING_GOAL_NOTE = "缺少评测结果，本项目标按无法核实计入统计。"
+
+
+def _assessment_text(value: Any) -> str:
+    text = _md_escape_inline(mask_value(str(value or "")))
+    return (text.replace("\r", " ").replace("<", "&lt;").replace(">", "&gt;")
+            .replace("[", "&#91;").replace("]", "&#93;").replace("`", "&#96;"))
+
+
+def _render_assessment(conclusion: Dict[str, Any]) -> List[str]:
+    stats = conclusion["goal_checks_ceiling"]
+    run = conclusion.get("run_ledger") or {}
+    checks = {c["goal_id"]: c for c in conclusion["goal_checks"] if isinstance(c, dict) and c.get("goal_id")}
+    ledger = {r["id"]: r for r in conclusion["evidence_ledger"] if isinstance(r, dict) and r.get("id")}
+    fmt = _assessment_text
+    lines = ["## 计划目标回验", "", "仅按获批方案评级。论文对照用于说明原结论在本次条件下能否得到印证。", ""]
+    if stats.get("evaluated"):
+        lines.extend([
+            f"获批 **{stats['total']}** 项，达标 **{stats['confirmed']}** 项，"
+            f"未达标 **{stats['not_confirmed']}** 项，无法核实 **{stats['unverifiable']}** 项。",
+            f"按目标统计，最高可评为 **{fmt(stats['ceiling'])}**。未达标严格超过全部目标的一半时，"
+            "最高为「仅代码跑通」。恰好一半时最高为「部分复现」。缺评计入无法核实。",
+        ])
+    else:
+        lines.append("获批方案未列逐项目标，本轮不按目标数量限制评级。")
+    lines.extend(["", "最终档位同时受执行状态、步骤完成情况、总体证据和执行评测建议限制。",
+                  "总体证据 " + _evidence_cell(conclusion.get("level_evidence_ids"), ledger), ""])
+    if run.get("assessment_summary"):
+        lines.extend([fmt(run["assessment_summary"]), ""])
+    for goal in conclusion.get("approved_goals") or []:
+        gid = goal["goal_id"]
+        item = checks.get(gid)
+        criteria = goal["evaluation_criteria"]
+        lines.extend([f"### {fmt(gid)} · {fmt(goal['description'])}", "",
+                      f"- 论文预期　{fmt(goal['paper_expectation']['claim'])}（{fmt(goal.get('reference'))}）",
+                      f"- 比较条件　{fmt(criteria['comparison'])}",
+                      f"- 达标标准　{fmt(criteria['acceptance'])}"])
+        if goal.get("deviation_note"):
+            lines.append(f"- 方案调整　{fmt(goal['deviation_note'])}")
+        if not item:
+            lines.extend(["- " + _MISSING_GOAL_NOTE, ""])
+            continue
+        lines.extend(["", "| 对照 | 判断 | 理由 | 证据 |", "|---|---|---|---|"])
+        for key, label in (("plan_check","获批方案"),("paper_check","原论文")):
+            check = item[key]
+            evidence = _evidence_cell(check["evidence_ids"], ledger)
+            lines.append(f"| {label} | {fmt(check['verdict'])} | {fmt(check['reason'])} | {evidence} |")
+        lines.extend(["", "实测差异　" + fmt(item.get("discrepancy")), ""])
+    if run.get("assessment_issues"):
+        lines.extend(["### 核验范围与缺项", ""])
+        for issue in run["assessment_issues"]:
+            lines.append("- " + " · ".join(fmt(issue[k]) for k in ("path", "key", "reason", "detail")
+                                           if issue.get(k)))
+        lines.append("")
+    return lines
+
+
 def _render_goal_checks(conclusion: Dict[str, Any]) -> List[str]:
     """"计划目标回验"节：goal_checks 三态表（AC-S5-08）。
 
@@ -1002,6 +1078,8 @@ def _render_goal_checks(conclusion: Dict[str, Any]) -> List[str]:
     三态字面量复用模块常量（``_VERDICT_MATCH/_VERDICT_MISMATCH/_VERDICT_UNVERIFIED``），
     与执行环节 ``EXECUTION_OUTPUT_SCHEMA`` 的 ``verdict.enum`` 同源（CP-3.2-6）。
     """
+    if "goal_checks_ceiling" in (conclusion or {}):
+        return _render_assessment(conclusion)
     checks = (conclusion or {}).get("goal_checks") or []
     lines: List[str] = []
     lines.append("## 计划目标回验")
@@ -1253,7 +1331,11 @@ def _render_full_success(state: GlobalState, conclusion: Dict[str, Any]) -> List
     # 结论卡片（`T-S8-3-8`：四档换发，档位一律由四档文案说）
     lines.append("## 复现结论")
     lines.append("")
-    if level == _LEVEL_SUCCESS:
+    if "goal_checks_ceiling" in conclusion:
+        lines.append(f"> **{_assessment_text(level)}**（按获批方案判定）")
+        if conclusion.get("completed_with_mismatch"):
+            lines.append("> " + _MISMATCH_NOTE)
+    elif level == _LEVEL_SUCCESS:
         lines.append(_LEVEL_BANNER_SUCCESS)
     elif level == _LEVEL_PARTIAL:
         lines.append(_LEVEL_BANNER_PARTIAL)
@@ -1263,8 +1345,9 @@ def _render_full_success(state: GlobalState, conclusion: Dict[str, Any]) -> List
         lines.append(_LEVEL_BANNER_FAILED)
     else:
         lines.append(_LEVEL_BANNER_LEGACY)
-    lines.append(">")
-    lines.append(f"> {_SUCCESS_CRITERIA_NOTE}")
+    if "goal_checks_ceiling" not in conclusion:
+        lines.append(">")
+        lines.append(f"> {_SUCCESS_CRITERIA_NOTE}")
     lines.append("")
 
     # 本篇成功标准（T-S8-3-5，架构 §5.7）：**紧接档位之后、回验之前** ——
@@ -1520,12 +1603,13 @@ def _render_report(
     if conclusion is None:
         conclusion = _assemble_conclusion(state, state.get("execution_result"), audit)
     lines: List[str] = []
-    lines.extend(_header(state, form))
+    mismatch = form == "degraded" and conclusion.get("completed_with_mismatch") is True
+    lines.extend(_header(state, "full_success" if mismatch else form))
     # 正交标注声明块：任一标注 → 报告顶部显著声明（AC-S5-11，三形态一致）。
     lines.extend(_render_annotation_notices(state, conclusion, audit))
     # 审计发现独立成节（裁定 2：证据输入，不影响档位）。无命中 ⇒ 零扰动早退。
     lines.extend(_render_audit_findings(audit))
-    if form == "full_success":
+    if form == "full_success" or mismatch:
         lines.extend(_render_full_success(state, conclusion))
     elif form == "code_only":
         lines.extend(_render_code_only(state))

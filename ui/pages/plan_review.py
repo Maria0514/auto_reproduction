@@ -30,6 +30,7 @@ from config import STREAMLIT_POLL_INTERVAL
 from ui.term_map import humanize
 # S6-05 计划自洽交叉检查（T-S6-1-4）：纯函数，零 LLM，零 state 写入。
 from core.plan_checks import check_plan
+from core.goal_plan import baseline_display, baseline_entry, structured
 
 logger = logging.getLogger(__name__)
 
@@ -365,7 +366,7 @@ def _success_criteria_text(plan: Optional[Dict]) -> str:
     return text or _SUCCESS_CRITERIA_FALLBACK
 
 
-def _render_plan(plan: Dict) -> None:
+def _render_plan(plan: Dict, baselines: Optional[Dict] = None) -> None:
     """渲染复现计划全文（ReproductionPlan 各字段，防御式 .get）。"""
     plan = plan or {}
     with st.container(border=True):
@@ -417,7 +418,25 @@ def _render_plan(plan: Dict) -> None:
             ui.table(data=pd.DataFrame(rows), key="t_steps")
 
         expected = plan.get("expected_results") or {}
-        if expected:
+        if structured(plan):
+            st.markdown("**逐项验收标准**")
+            for goal in expected:
+                paper = goal.get("paper_expectation") or {}
+                criteria = goal.get("evaluation_criteria") or {}
+                with st.container(border=True):
+                    st.text(f"{goal['goal_id']}  {goal['description']}")
+                    st.text(f"论文出处　{goal.get('reference') or '未定位'}")
+                    st.text(f"原始预期　{paper.get('claim', '')}")
+                    for name in paper.get("baseline_keys", []):
+                        _, value, reason = baseline_entry(baselines, name)
+                        st.text(f"{name}　{reason or baseline_display(value)}")
+                    st.text(f"比较条件　{criteria.get('comparison') or '未说明'}")
+                    st.text(f"达标标准　{criteria.get('acceptance') or '未说明'}")
+                    if not criteria.get("acceptance") or not criteria.get("comparison"):
+                        st.warning("这项目标缺少比较条件或达标标准，建议重新规划。")
+                    if goal.get("deviation_note"):
+                        st.text(f"本次调整　{goal['deviation_note']}")
+        elif expected:
             with st.expander("预期结果", expanded=False):
                 st.json(expected)
 
@@ -1054,7 +1073,8 @@ def render() -> None:
         st_autorefresh(interval=STREAMLIT_POLL_INTERVAL, key="review_idle_poll")
         return
 
-    _render_plan(payload.get("reproduction_plan") or {})
+    _render_plan(payload.get("reproduction_plan") or {},
+                 (payload.get("paper_analysis_summary") or {}).get("baseline_results"))
     st.divider()
     # S7-08 T-S7-5-10：这台机器的实测情况与计划适配说明（恒常展示的只读披露块）。
     _render_local_env_block(payload)
